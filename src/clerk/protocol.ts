@@ -21,6 +21,7 @@ export type ClerkOp =
   | "challenge"
   | "submit"
   | "declare_cadence"
+  | "acknowledge_gap"
   | "scan_cadences"
   | "head"
   | "info";
@@ -53,7 +54,23 @@ export interface DeclareCadenceMessage {
   channel: string;
   period_ms: number;
   grace_ms: number;
-  declared_by: string;
+  /** Before T-CK1 the only author field, never verified. Over the socket an unsigned declaration is now refused. */
+  declared_by?: string;
+  /** T-CK1 (F-1). The authority id, a clerk nonce from `challenge`, and the signature over `authorityPreimage`. */
+  declarer_id?: string;
+  nonce?: string | null;
+  declarer_signature?: string | null;
+}
+
+/** T-CK1 (board v2-84). The arbiter or the doctor acknowledges one closed gap episode, signed. */
+export interface AcknowledgeGapMessage {
+  op: "acknowledge_gap";
+  channel: string;
+  from_seq: number;
+  to_seq: number;
+  acknowledger_id: string;
+  nonce?: string | null;
+  acknowledger_signature?: string | null;
 }
 
 export interface ScanCadencesMessage {
@@ -73,6 +90,7 @@ export type ClerkRequestMessage =
   | ChallengeMessage
   | SubmitRequestMessage
   | DeclareCadenceMessage
+  | AcknowledgeGapMessage
   | ScanCadencesMessage
   | HeadMessage
   | InfoMessage;
@@ -95,6 +113,8 @@ export interface ClerkInfo {
    * authentication is required, not who else is enrolled.
    */
   roster_state: RosterState;
+  /** T-CK1. Whether an authority roster is in force (ABSENT, CONFIGURED, REFUSED); never who is on it. */
+  authority_roster_state?: "ABSENT" | "CONFIGURED" | "REFUSED";
 }
 
 export interface ClerkOkResponse<T = unknown> {

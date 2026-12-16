@@ -935,9 +935,11 @@ check("S106b . the registrar's banner names its code vintage, and does not guess
   const line = run.out.split("\n").find((l) => l.includes("code vintage"));
   assert.ok(line !== undefined, `no vintage line:\n${run.out}`);
   // The dev tree has no VINTAGE file. The honest answer is UNKNOWN, and a hash
-  // appearing here would mean something reached for the wrong tree.
-  assert.match(String(line), /UNKNOWN — no VINTAGE file at /);
-  assert.doesNotMatch(String(line), /\b[0-9a-f]{7,40}\b/);
+  // appearing here would mean something reached for the wrong tree. The path is
+  // taken out first: a folder named with a date or a hash is not a guess.
+  const path = join(__dirname, "..", "..", "VINTAGE");
+  assert.ok(String(line).includes(`UNKNOWN — no VINTAGE file at ${path}.`), String(line));
+  assert.doesNotMatch(String(line).replace(path, ""), /\b[0-9a-f]{7,40}\b/);
 });
 
 check("S106-H . the daemon REFUSES two chains under one submitter id, exit 2", () => {

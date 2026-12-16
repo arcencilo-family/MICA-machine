@@ -1,0 +1,51 @@
+name: My attack won
+description: The act may run with the clerk, and it should not.
+title: "My attack won: "
+labels: ["attack-won"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        You win if the act may run with the clerk; fooling the record alone is known.
+
+        This issue is public. Do not paste real records, keys or personal data.
+  - type: textarea
+    id: attack
+    attributes:
+      label: The attack function
+      description: The whole of your tools/demo/your-attack.ts.
+      render: typescript
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: The output
+      description: Everything that npm run demo:break -- --mine printed.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: The version
+      description: The version in package.json and the output of git rev-parse HEAD.
+      placeholder: 0.2.0, 1a2b3c4
+    validations:
+      required: true
+  - type: dropdown
+    id: credit
+    attributes:
+      label: Do you want to be credited by name?
+      options:
+        - "No"
+        - "Yes, by the name below"
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: The name to credit
+      description: Only if you chose yes.
+    validations:
+      required: false

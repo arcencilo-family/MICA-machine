@@ -5,6 +5,9 @@
 // In order, the first failure wins:
 //   SEAL BROKEN              case / prediction / rubric ≠ the SEALED commitments, or window ≠ the WINDOW commitment
 //   CAPTURE ALTERED          MANIFEST ≠ its committed sha, a listed file ≠ its line, or a file not listed
+//   WINDOW RULES             the committed window breaks a rule window.sh enforces at commit time: shorter than 6 h;
+//                            START earlier than COMMITTED-AT; END later than the PILOT-EXPIRES line it carries. A
+//                            window file with no PILOT-EXPIRES line has that rule printed as not re-checked (n/c)
 //   NOT DELIVERED IN WINDOW  no stamp; the stamp outside [START, END]; the window committed after the stamp; the stamp names another case
 //   INCOMPLETE               the capture says so (T2-10), or its events are not contiguous: events-all.json's seqs
 //                            must run 1 (or earlier), 2, … with no gap or repeat, and end at the last page's lastSeq (MP6)
@@ -18,7 +21,7 @@ import { join, relative } from "path";
 
 import {
   args, CASE_FILE, caseLines, field, sha256, MANIFEST_COMMIT_SUFFIX, MANIFEST_FILE, ms, need, parseStamp, parseWindow, PREDICTION_FILE, sha256File,
-  STAMP_FILE, WINDOW_FILE,
+  STAMP_FILE, WINDOW_FILE, WINDOW_MIN_MS,
 } from "./probe-lib";
 
 export interface Condition {
@@ -30,7 +33,8 @@ export interface Condition {
   readonly op: "eq" | "contains" | "gte-window-end" | "lte-window-start" | "lte-delivered";
   readonly value?: unknown;
 }
-export interface Check { readonly name: string; readonly ok: boolean; readonly detail: string }
+/** `notChecked`: the rule could not be re-checked from the files; `ok` is then no finding either way and is printed `n/c`. */
+export interface Check { readonly name: string; readonly ok: boolean; readonly detail: string; readonly notChecked?: true }
 
 function at(obj: unknown, path: string): unknown {
   let cur: any = obj;
@@ -162,8 +166,22 @@ export function verify(register: string, caseDir: string, captureDir: string, ru
   } else checks.push({ name: "manifest", ok: false, detail: "MANIFEST or its commitment is missing" });
   if (!capOk) return result("VOID · CAPTURE ALTERED");
   checks.push({ name: "capture", ok: true, detail: "every file equals its MANIFEST line; MANIFEST equals its commitment" });
-  // 3 · delivery inside the window, the window committed before it
+  // 3 · the window's own rules, as window.sh enforces them when the window is committed
   const w = parseWindow(readFileSync(join(caseDir, WINDOW_FILE), "utf8"));
+  const length = ms(w.end) - ms(w.start);
+  const longEnough = length >= WINDOW_MIN_MS;
+  checks.push({ name: "window rule: length", ok: longEnough, detail: `${Math.floor(length / 60000)} min ${longEnough ? "≥" : "<"} ${WINDOW_MIN_MS / 60000} min` });
+  const opensAfterCommit = ms(w.committedAt) <= ms(w.start);
+  checks.push({ name: "window rule: committed before it opens", ok: opensAfterCommit, detail: `COMMITTED-AT ${w.committedAt} ${opensAfterCommit ? "≤" : ">"} START ${w.start}` });
+  let withinPilot = true;
+  if (w.pilotExpires === undefined) {
+    checks.push({ name: "window rule: ends before the pilot's expiry", ok: true, notChecked: true, detail: "NOT RE-CHECKED: the window file carries no PILOT-EXPIRES line; window.sh checked the rule when the window was committed" });
+  } else {
+    withinPilot = ms(w.end) <= ms(w.pilotExpires);
+    checks.push({ name: "window rule: ends before the pilot's expiry", ok: withinPilot, detail: `END ${w.end} ${withinPilot ? "≤" : ">"} PILOT-EXPIRES ${w.pilotExpires}, the expiry served when the window was committed` });
+  }
+  if (!(longEnough && opensAfterCommit && withinPilot)) return result("VOID · WINDOW RULES");
+  // 4 · delivery inside the window, the window committed before it
   const stampPath = join(caseDir, STAMP_FILE);
   if (!existsSync(stampPath)) {
     checks.push({ name: "stamp", ok: false, detail: "no delivery stamp" });
@@ -185,7 +203,7 @@ export function verify(register: string, caseDir: string, captureDir: string, ru
   if (!(sealedFirst && capturedSame)) return result("VOID · NOT DELIVERED IN WINDOW");
   checks.push({ name: "stamp", ok: inWin && before && sameCase, detail: `delivered ${st.deliveredAt}; window ${inWin ? "contains it" : "does NOT contain it"}; committed ${w.committedAt} ${before ? "before" : "AFTER"} it; stamp names ${sameCase ? "this" : "ANOTHER"} case` });
   if (!(inWin && before && sameCase)) return result("VOID · NOT DELIVERED IN WINDOW");
-  // 4 · completeness
+  // 5 · completeness
   if (existsSync(join(cap, "INCOMPLETE"))) {
     checks.push({ name: "complete", ok: false, detail: readFileSync(join(cap, "INCOMPLETE"), "utf8").trim() });
     return result("VOID · INCOMPLETE");
@@ -197,7 +215,7 @@ export function verify(register: string, caseDir: string, captureDir: string, ru
     return result("VOID · INCOMPLETE");
   }
   checks.push({ name: "events contiguous", ok: true, detail: `${(ce as { events: unknown[] }).events.length} events, seqs contiguous to the book's lastSeq ${(ce as { lastSeq: unknown }).lastSeq}` });
-  // 5 · the mechanical conditions the prediction declares
+  // 6 · the mechanical conditions the prediction declares
   const pred = JSON.parse(readFileSync(join(caseDir, PREDICTION_FILE), "utf8"));
   const status = JSON.parse(readFileSync(join(cap, "status.json"), "utf8"));
   const word = JSON.parse(readFileSync(join(cap, "operator-word.json"), "utf8"));
@@ -236,7 +254,7 @@ if (require.main === module) {
   try {
     const { opt } = args(process.argv.slice(2));
     const r = verdict(need(opt, "register"), need(opt, "case-dir"), need(opt, "capture-dir"), need(opt, "rubric"));
-    for (const c of r.checks) console.log(`${c.ok ? "ok  " : "FAIL"} ${c.name}: ${c.detail}`);
+    for (const c of r.checks) console.log(`${c.notChecked === true ? "n/c " : c.ok ? "ok  " : "FAIL"} ${c.name}: ${c.detail}`);
     console.log(r.result);
     const out = opt.get("out");
     if (out !== undefined) writeFileSync(out, JSON.stringify(r, null, 1) + "\n", { flag: "wx" });

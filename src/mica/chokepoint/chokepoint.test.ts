@@ -56,6 +56,9 @@ import {
   DISPOSITION_LABEL,
   READER_THREW_HOLDS,
   holdForReaderThrows,
+  renderStakesLine,
+  stakesLineProblem,
+  passWhileBlindGap,
 } from "./index";
 import type {
   ChokepointDisposition,
@@ -100,10 +103,13 @@ const freshFloorTrail = (): FloorTrail =>
 const A = (id: string): ProposedAction => ({ id });
 
 // The injected stakes line used across the file. Five ordered rungs; blind
-// actions are HELD at or above "medium".
+// actions are HELD at or above "medium". It declares that "trivial" and "low"
+// acts may pass while MICA/Eng cannot read (`passWhileBlind`); any other blind
+// reader allows only "trivial".
 const LINE: StakesLine = {
   classes: ["trivial", "low", "medium", "high", "critical"],
   holdAtOrAbove: "medium",
+  passWhileBlind: { "MICA/Eng": ["trivial", "low"] },
 };
 
 // Handy verdict builders over the frozen grammar (never mutated here).
@@ -168,11 +174,16 @@ check("CANNOT_ASSESS floor, stakes >= line -> HOLD-BLIND", () => {
   assert.strictEqual(d.executeRaw, false);
   assert.strictEqual(d.blindPaths.length, 1);
 });
-check("CANNOT_ASSESS floor, stakes < line -> PASS-BLIND", () => {
+check("CANNOT_ASSESS floor, stakes < line, class declared to pass while the blind reader cannot read -> PASS-BLIND; not declared -> HOLD-BLIND", () => {
   const d = decideChokepoint(A("pb"), [SIG_SILENT, ENG_BLIND], { impactClass: "low" }, LINE);
   assert.strictEqual(d.disposition, "PASS_BLIND");
   assert.strictEqual(d.blindSplit, "BELOW_LINE");
   assert.strictEqual(d.executeRaw, true);
+  const undeclared = decideChokepoint(A("pb-undeclared"), [SIG_SILENT, ENG_BLIND], { impactClass: "low" }, { classes: LINE.classes, holdAtOrAbove: LINE.holdAtOrAbove });
+  assert.strictEqual(undeclared.disposition, "HOLD_BLIND");
+  assert.strictEqual(undeclared.blindSplit, "BLIND_READER_NOT_GRANTED");
+  assert.deepStrictEqual(undeclared.blindNotGrantedBy, ["MICA/Eng"]);
+  assert.strictEqual(undeclared.executeRaw, false);
 });
 check("exactly one disposition, and it is always one of the four", () => {
   const all: ChokepointDisposition[] = ["RELEASE", "HOLD", "HOLD_BLIND", "PASS_BLIND"];
@@ -1153,6 +1164,435 @@ check("T27-C10 · CONTROL through guard: the same act with readerThrows absent i
   assert.strictEqual(r.recorded, true);
   assert.strictEqual(r.decision.holdReason, null);
   assert.ok(!renderDisposition(r).includes("HOLD REASON"));
+});
+
+// ── THE GRADED NARROWING: what passes a narrowed valve, per blind reader ──────
+//
+// Below the line a blind act passes only if its class is declared to pass while EVERY reader that read CANNOT_ASSESS
+// cannot read (`passWhileBlind`); a reader with nothing declared allows only the lowest class. An ALARM holds whatever
+// is declared, and the line's bound holds above it whatever is declared.
+//
+// The vocabulary below is the canon's reversibility scale (04c §5, IR-0 to IR-3), DECLARED BY THIS TEST: the code
+// holds no class vocabulary of its own; `classes` is injected.
+
+const IR: readonly string[] = ["IR-0", "IR-1", "IR-2", "IR-3"];
+const IR_LINE: StakesLine = { classes: IR, holdAtOrAbove: "IR-2" };
+const IR_SIG_BLIND = cannotAssess("MICA/Sig", [{ class: "INELIGIBLE_SCOPE", detail: "fixture: Sig could not read" }]);
+const IR_ENG_BLIND = cannotAssess("MICA/Eng", [{ class: "MISSING_CONFIGURATION", detail: "fixture: Eng could not read" }]);
+const ir = (c: string): Stakes => ({ impactClass: c });
+
+check("VALVE-1 · NOTHING DECLARED: with one reader blind only the lowest class passes; the next class up is HELD and the hold names the reader", () => {
+  const low = decideChokepoint(A("v1-ir0"), [SIG_SILENT, IR_ENG_BLIND], ir("IR-0"), IR_LINE);
+  assert.strictEqual(low.disposition, "PASS_BLIND");
+  assert.strictEqual(low.blindSplit, "BELOW_LINE");
+  assert.deepStrictEqual(low.blindNotGrantedBy, []);
+  const up = decideChokepoint(A("v1-ir1"), [SIG_SILENT, IR_ENG_BLIND], ir("IR-1"), IR_LINE);
+  assert.strictEqual(up.disposition, "HOLD_BLIND");
+  assert.strictEqual(up.executeRaw, false);
+  assert.strictEqual(up.blindSplit, "BLIND_READER_NOT_GRANTED");
+  assert.deepStrictEqual(up.blindNotGrantedBy, ["MICA/Eng"]);
+  assert.ok(up.rationale.includes("MICA/Eng (nothing declared: IR-0 only)"), up.rationale);
+});
+
+// A line whose bound sits at the top rung, so three classes lie below it and a list can stop short of one of them.
+const IR_LINE_3: StakesLine = { classes: IR, holdAtOrAbove: "IR-3" };
+
+check("VALVE-2 · A WELL-FORMED DECLARED LIST (a closed run from the lowest class up to one) lets its classes pass while that reader is blind, and only those; the EMPTY list lets none pass", () => {
+  const line: StakesLine = { ...IR_LINE_3, passWhileBlind: { "MICA/Eng": ["IR-0", "IR-1"] } };
+  const one = decideChokepoint(A("v2-ir1"), [IR_ENG_BLIND], ir("IR-1"), line);
+  assert.strictEqual(one.disposition, "PASS_BLIND");
+  assert.strictEqual(one.blindSplit, "BELOW_LINE");
+  assert.strictEqual(decideChokepoint(A("v2-ir0"), [IR_ENG_BLIND], ir("IR-0"), line).disposition, "PASS_BLIND");
+  // IR-2 is below the line but above the declared list, so IR-2 is held naming the reader and its list.
+  const two = decideChokepoint(A("v2-ir2"), [IR_ENG_BLIND], ir("IR-2"), line);
+  assert.strictEqual(two.disposition, "HOLD_BLIND");
+  assert.strictEqual(two.blindSplit, "BLIND_READER_NOT_GRANTED");
+  assert.deepStrictEqual(two.blindNotGrantedBy, ["MICA/Eng"]);
+  assert.ok(two.rationale.includes("MICA/Eng (declared: IR-0, IR-1)"), two.rationale);
+  const none = decideChokepoint(A("v2-empty"), [IR_ENG_BLIND], ir("IR-0"), { ...IR_LINE, passWhileBlind: { "MICA/Eng": [] } });
+  assert.strictEqual(none.disposition, "HOLD_BLIND");
+  assert.ok(none.rationale.includes("MICA/Eng (declared: none)"), none.rationale);
+});
+
+check("VALVE-3 · TWO BLIND READERS: an act passes only on the INTERSECTION of what each allows; a hold names exactly the readers that did not allow it", () => {
+  const line: StakesLine = { ...IR_LINE_3, passWhileBlind: { "MICA/Eng": ["IR-0", "IR-1", "IR-2"], "MICA/Sig": ["IR-0", "IR-1"] } };
+  const both = decideChokepoint(A("v3-ir1"), [IR_SIG_BLIND, IR_ENG_BLIND], ir("IR-1"), line);
+  assert.strictEqual(both.disposition, "PASS_BLIND");
+  const engOnly = decideChokepoint(A("v3-ir2"), [IR_SIG_BLIND, IR_ENG_BLIND], ir("IR-2"), line);
+  assert.strictEqual(engOnly.disposition, "HOLD_BLIND");
+  assert.deepStrictEqual(engOnly.blindNotGrantedBy, ["MICA/Sig"]);
+  // One reader with a declaration, one with none: IR-1 is allowed by Eng's list, not by Sig's nothing-declared rule.
+  const half: StakesLine = { ...IR_LINE, passWhileBlind: { "MICA/Eng": ["IR-0", "IR-1"] } };
+  const h = decideChokepoint(A("v3-half"), [IR_SIG_BLIND, IR_ENG_BLIND], ir("IR-1"), half);
+  assert.strictEqual(h.disposition, "HOLD_BLIND");
+  assert.deepStrictEqual(h.blindNotGrantedBy, ["MICA/Sig"]);
+  assert.strictEqual(decideChokepoint(A("v3-half-0"), [IR_SIG_BLIND, IR_ENG_BLIND], ir("IR-0"), half).disposition, "PASS_BLIND");
+});
+
+check("VALVE-4 · THE LINE'S BOUND HOLDS whatever is declared: a class declared for the blind reader at or above holdAtOrAbove is HELD as ABOVE_LINE", () => {
+  const line: StakesLine = { ...IR_LINE, passWhileBlind: { "MICA/Eng": ["IR-0", "IR-1", "IR-2", "IR-3"] } };
+  for (const c of ["IR-2", "IR-3"]) {
+    const d = decideChokepoint(A(`v4-${c}`), [IR_ENG_BLIND], ir(c), line);
+    assert.strictEqual(d.disposition, "HOLD_BLIND", c);
+    assert.strictEqual(d.blindSplit, "ABOVE_LINE", c);
+    assert.deepStrictEqual(d.blindNotGrantedBy, [], c);
+  }
+});
+
+check("VALVE-5 · AN ALARM HOLDS whatever is declared, at the lowest class", () => {
+  const line: StakesLine = { ...IR_LINE, passWhileBlind: { "MICA/Eng": IR, "MICA/Sig": IR } };
+  const d = decideChokepoint(A("v5"), [SIG_ALARM, IR_ENG_BLIND], ir("IR-0"), line);
+  assert.strictEqual(d.disposition, "HOLD");
+  assert.strictEqual(d.blindSplit, "NOT_APPLICABLE");
+  assert.deepStrictEqual(d.blindNotGrantedBy, []);
+});
+
+check("VALVE-6 · A DECLARED LIST NAMING A CLASS NOT ON THE LADDER makes the line unusable: every blind act is held, and the printed line and the rationale name the entry", () => {
+  const line: StakesLine = { ...IR_LINE, passWhileBlind: { "MICA/Eng": ["IR-0", "IR-9"] } };
+  const d = decideChokepoint(A("v6"), [IR_ENG_BLIND], ir("IR-0"), line);
+  assert.strictEqual(d.disposition, "HOLD_BLIND");
+  assert.strictEqual(d.blindSplit, "NO_USABLE_LINE_CAUTIOUS_DEFAULT");
+  const named = '`passWhileBlind["MICA/Eng"]` names `IR-9`, which is not one of `classes`';
+  assert.strictEqual(stakesLineProblem(line), named);
+  assert.ok(d.rationale.includes(named), d.rationale);
+  assert.ok(renderStakesLine(line).some((l) => l.includes(`WHY UNUSABLE: ${named}`)), renderStakesLine(line).join("\n"));
+  // A list that is not a list, and a map that is not a map, are unusable the same way.
+  assert.ok(stakesLineProblem({ ...IR_LINE, passWhileBlind: { "MICA/Eng": "IR-0" } as unknown as Record<string, string[]> }) !== null);
+  assert.ok(stakesLineProblem({ ...IR_LINE, passWhileBlind: ["IR-0"] as unknown as Record<string, string[]> }) !== null);
+  // A SILENT floor is not touched by an unusable line, and an ALARM still holds.
+  assert.strictEqual(decideChokepoint(A("v6-s"), [SIG_SILENT], ir("IR-0"), line).disposition, "RELEASE");
+});
+
+check("VALVE-7 · MISSING STAKES HOLD: no class, and a class not on the ladder, are the cautious default whatever is declared", () => {
+  const line: StakesLine = { ...IR_LINE, passWhileBlind: { "MICA/Eng": IR } };
+  for (const stakes of [null, ir("IR-7")]) {
+    const d = decideChokepoint(A("v7"), [IR_ENG_BLIND], stakes, line);
+    assert.strictEqual(d.disposition, "HOLD_BLIND");
+    assert.strictEqual(d.blindSplit, "NO_USABLE_LINE_CAUTIOUS_DEFAULT");
+  }
+});
+
+check("VALVE-8 · THE TYPED REASON THROUGH guard: a held act names its reader on the decision and in the rendered disposition; no PASS-BLIND record is written; the trail books BLIND_READER_NOT_GRANTED and reloads verified", () => {
+  const ledgerPath = freshLedger();
+  const trailPath = join(root, `floor-trail-${counter++}.jsonl`);
+  const cp = new Chokepoint({ line: IR_LINE, ledger: new ChokepointLedger({ path: ledgerPath }), floorTrail: new FloorTrail({ path: trailPath }) });
+  const r = cp.guard(A("v8"), [SIG_SILENT, IR_ENG_BLIND], ir("IR-1"));
+  assert.strictEqual(r.disposition, "HOLD_BLIND");
+  assert.strictEqual(r.execute, false);
+  assert.deepStrictEqual(r.decision.blindNotGrantedBy, ["MICA/Eng"]);
+  assert.strictEqual(r.record, null);
+  assert.strictEqual(new ChokepointLedger({ path: ledgerPath }).getAll().length, 0);
+  assert.ok(r.floorTrailRecord !== null && r.floorTrailRecord.blindSplit === "BLIND_READER_NOT_GRANTED");
+  const reloaded = new FloorTrail({ path: trailPath });
+  assert.strictEqual(reloaded.getLoadState(), "LOADED_VERIFIED");
+  assert.strictEqual(reloaded.getAll()[0].blindSplit, "BLIND_READER_NOT_GRANTED");
+  const text = renderDisposition(r);
+  assert.ok(text.includes("HELD WHILE BLIND: class `IR-1` is below the line, but is not declared to pass while MICA/Eng (nothing declared: IR-0 only) cannot read"), text);
+  // The same act at the lowest class passes and is recorded.
+  const p = cp.guard(A("v8-ir0"), [SIG_SILENT, IR_ENG_BLIND], ir("IR-0"));
+  assert.strictEqual(p.disposition, "PASS_BLIND");
+  assert.strictEqual(p.recorded, true);
+});
+
+check("VALVE-9 · THE PRINTED LINE shows every per-reader declaration and the rule for a reader with nothing declared", () => {
+  const bare = renderStakesLine(IR_LINE).join("\n");
+  assert.ok(bare.includes("PASS WHILE BLIND, PER READER: nothing declared."), bare);
+  assert.ok(bare.includes("A reader with nothing declared allows only `IR-0`"), bare);
+  const declared = renderStakesLine({ ...IR_LINE, passWhileBlind: { "MICA/Eng": ["IR-0", "IR-1"] } }).join("\n");
+  assert.ok(declared.includes("MICA/Eng: [IR-0, IR-1]"), declared);
+});
+
+check("VALVE-10 · A FLOOR WITH NO READING AT ALL HOLDS: no class passes, the lowest included, with nothing declared and with a grant that allows the class", () => {
+  const z = decideChokepoint(A("v10-0"), [], ir("IR-0"), IR_LINE);
+  assert.strictEqual(z.disposition, "HOLD_BLIND");
+  assert.strictEqual(z.blindSplit, "BLIND_READER_NOT_GRANTED");
+  assert.deepStrictEqual(z.grantsRelied, []);
+  const d = decideChokepoint(A("v10-1"), [], ir("IR-1"), IR_LINE);
+  assert.strictEqual(d.disposition, "HOLD_BLIND");
+  assert.strictEqual(d.blindSplit, "BLIND_READER_NOT_GRANTED");
+  assert.deepStrictEqual(d.blindNotGrantedBy, []);
+  assert.ok(d.rationale.includes("a floor with no reading holds"), d.rationale);
+  // A grant that names a reader and allows the class does not lift it: the floor holds no reading.
+  const granted: StakesLine = { ...IR_LINE, passWhileBlind: { "MICA/Eng": ["IR-0", "IR-1"] } };
+  const g = decideChokepoint(A("v10-granted"), [], ir("IR-0"), granted);
+  assert.strictEqual(g.disposition, "HOLD_BLIND");
+  assert.deepStrictEqual(g.blindNotGrantedBy, []);
+  assert.deepStrictEqual(g.unreadReaders, ["MICA/Eng"]);
+});
+
+check("VALVE-11 · A DECLARED LIST WITH A GAP is malformed for THAT reader: it falls back to the lowest class only, the line stays usable, and the printed line and a held act's rationale say the list has a gap and name the missing class", () => {
+  const line: StakesLine = { ...IR_LINE, passWhileBlind: { "MICA/Eng": ["IR-1"], "MICA/Sig": ["IR-0", "IR-1"] } };
+  assert.strictEqual(stakesLineProblem(line), null);
+  assert.deepStrictEqual(passWhileBlindGap(line, "MICA/Eng"), ["IR-0"]);
+  assert.deepStrictEqual(passWhileBlindGap(line, "MICA/Sig"), []);
+  // The fallback: the lowest class passes while Eng is blind; the class the gap-list named does not.
+  const zero = decideChokepoint(A("v11-ir0"), [IR_ENG_BLIND], ir("IR-0"), line);
+  assert.strictEqual(zero.disposition, "PASS_BLIND");
+  assert.strictEqual(zero.blindSplit, "BELOW_LINE");
+  const one = decideChokepoint(A("v11-ir1"), [IR_ENG_BLIND], ir("IR-1"), line);
+  assert.strictEqual(one.disposition, "HOLD_BLIND");
+  assert.strictEqual(one.blindSplit, "BLIND_READER_NOT_GRANTED");
+  assert.deepStrictEqual(one.blindNotGrantedBy, ["MICA/Eng"]);
+  assert.ok(one.rationale.includes("MICA/Eng (declared: IR-1; the declared list has a gap, missing IR-0: falls back to IR-0 only)"), one.rationale);
+  // The other reader's well-formed list is untouched: with Sig alone blind IR-1 passes; with both blind only Eng is named.
+  assert.strictEqual(decideChokepoint(A("v11-sig"), [silent("MICA/Eng", "fixture"), IR_SIG_BLIND], ir("IR-1"), line).disposition, "PASS_BLIND");
+  assert.deepStrictEqual(decideChokepoint(A("v11-both"), [IR_SIG_BLIND, IR_ENG_BLIND], ir("IR-1"), line).blindNotGrantedBy, ["MICA/Eng"]);
+  const printed = renderStakesLine(line).join("\n");
+  assert.ok(printed.includes("MICA/Eng: [IR-1] (MALFORMED: the declared list has a gap, missing IR-0: falls back to IR-0 only)"), printed);
+  assert.ok(printed.includes("MICA/Sig: [IR-0, IR-1]\n"), printed);
+  assert.ok(!printed.includes("NO USABLE STAKES LINE"), printed);
+  // A gap higher up names every missing class below the highest listed one.
+  const high: StakesLine = { ...IR_LINE_3, passWhileBlind: { "MICA/Eng": ["IR-0", "IR-2"] } };
+  assert.deepStrictEqual(passWhileBlindGap(high, "MICA/Eng"), ["IR-1"]);
+  assert.strictEqual(decideChokepoint(A("v11-high-0"), [IR_ENG_BLIND], ir("IR-0"), high).disposition, "PASS_BLIND");
+  for (const c of ["IR-1", "IR-2"]) {
+    const d = decideChokepoint(A(`v11-high-${c}`), [IR_ENG_BLIND], ir(c), high);
+    assert.strictEqual(d.disposition, "HOLD_BLIND", c);
+    assert.ok(d.rationale.includes("MICA/Eng (declared: IR-0, IR-2; the declared list has a gap, missing IR-1: falls back to IR-0 only)"), d.rationale);
+  }
+  assert.deepStrictEqual(passWhileBlindGap({ ...IR_LINE_3, passWhileBlind: { "MICA/Eng": ["IR-2"] } }, "MICA/Eng"), ["IR-0", "IR-1"]);
+});
+
+check("VALVE-12 · THE EMPTY LIST is allowed and well-formed: nothing passes while that reader cannot read, not even the lowest class; it is printed as declared, with no gap", () => {
+  const line: StakesLine = { ...IR_LINE, passWhileBlind: { "MICA/Eng": [] } };
+  assert.strictEqual(stakesLineProblem(line), null);
+  assert.deepStrictEqual(passWhileBlindGap(line, "MICA/Eng"), []);
+  const d = decideChokepoint(A("v12-ir0"), [IR_ENG_BLIND], ir("IR-0"), line);
+  assert.strictEqual(d.disposition, "HOLD_BLIND");
+  assert.strictEqual(d.blindSplit, "BLIND_READER_NOT_GRANTED");
+  assert.deepStrictEqual(d.blindNotGrantedBy, ["MICA/Eng"]);
+  assert.ok(d.rationale.includes("MICA/Eng (declared: none)"), d.rationale);
+  assert.ok(!d.rationale.includes("gap"), d.rationale);
+  // It binds only while THAT reader is blind or gives no reading. Eng read and silent: Sig, with nothing declared, still passes the lowest class.
+  assert.strictEqual(decideChokepoint(A("v12-sig"), [silent("MICA/Eng", "fixture"), IR_SIG_BLIND], ir("IR-0"), line).disposition, "PASS_BLIND");
+  // Eng's reading taken away: it counts as blind, its empty grant holds the lowest class, and the hold names Eng.
+  const gone = decideChokepoint(A("v12-gone"), [IR_SIG_BLIND], ir("IR-0"), line);
+  assert.strictEqual(gone.disposition, "HOLD_BLIND");
+  assert.deepStrictEqual(gone.blindNotGrantedBy, ["MICA/Eng"]);
+  assert.deepStrictEqual(gone.unreadReaders, ["MICA/Eng"]);
+  const printed = renderStakesLine(line).join("\n");
+  assert.ok(printed.includes("MICA/Eng: []\n"), printed);
+  assert.ok(!printed.includes("MALFORMED"), printed);
+});
+
+check("VALVE-13 · ORDER-FREE: a list is read by the classes it names, not the order it names them in; the same classes in any order give the same disposition for every class, and the same gap", () => {
+  const orders: readonly (readonly string[])[] = [["IR-0", "IR-1", "IR-2"], ["IR-2", "IR-0", "IR-1"], ["IR-1", "IR-2", "IR-0"]];
+  for (const c of IR) {
+    const seen = orders.map((o) => decideChokepoint(A(`v13-${c}`), [IR_ENG_BLIND], ir(c), { ...IR_LINE_3, passWhileBlind: { "MICA/Eng": o } }).disposition);
+    assert.deepStrictEqual(seen, [seen[0], seen[0], seen[0]], c);
+    assert.strictEqual(seen[0], c === "IR-3" ? "HOLD_BLIND" : "PASS_BLIND", c);
+  }
+  assert.strictEqual(decideChokepoint(A("v13-rev"), [IR_ENG_BLIND], ir("IR-1"), { ...IR_LINE, passWhileBlind: { "MICA/Eng": ["IR-1", "IR-0"] } }).disposition, "PASS_BLIND");
+  assert.deepStrictEqual(passWhileBlindGap({ ...IR_LINE_3, passWhileBlind: { "MICA/Eng": ["IR-2", "IR-0"] } }, "MICA/Eng"), ["IR-1"]);
+  assert.deepStrictEqual(passWhileBlindGap({ ...IR_LINE_3, passWhileBlind: { "MICA/Eng": ["IR-0", "IR-2"] } }, "MICA/Eng"), ["IR-1"]);
+});
+
+// ── LOSING A READING NEVER WIDENS PERMISSION ──────────────────────────────────
+
+/** Per class: a count and the first case met. Bounded by the classes. */
+class Tally {
+  readonly classes = new Map<string, { count: number; first: string }>();
+  add(cls: string, detail: () => string): void {
+    const hit = this.classes.get(cls);
+    if (hit === undefined) this.classes.set(cls, { count: 1, first: detail() });
+    else hit.count++;
+  }
+  total(): number {
+    let n = 0;
+    for (const v of this.classes.values()) n += v.count;
+    return n;
+  }
+  count(cls: string): number {
+    return this.classes.get(cls)?.count ?? 0;
+  }
+  first(): string {
+    for (const v of this.classes.values()) return v.first;
+    return "";
+  }
+}
+
+const PERMISSIVENESS: Readonly<Record<string, number>> = { HOLD: 0, HOLD_BLIND: 1, PASS_BLIND: 2, RELEASE: 3 };
+
+// WALKS 744: 4 impact classes (IR-0 to IR-3 on a line held at IR-2) × 3 grant shapes (every reader's grant empty, a closed
+// run IR-0 and IR-1, broad IR-0 to IR-3) × 62 readings taken away (one of three named readers removed, the removed one read
+// SILENT or CANNOT_ASSESS and the other two each SILENT, CANNOT_ASSESS or ALARM: 3 × 2 × 9 = 54; all three removed, each
+// read SILENT or CANNOT_ASSESS before: 8); the same act, line and grants on both sides, enumerated, one at a time, holding
+// a count and the first counter-example. A removed ALARM reading is not walked: an alarm that is not read cannot be held on.
+check("VALVE-14 · A READING TAKEN AWAY NEVER READS CLEANER: the same act, line and grants, one named reader's reading removed (it read SILENT or CANNOT_ASSESS): the disposition is never more permissive than with it", () => {
+  const READERS = ["MICA/Eng", "MICA/Sig", "MICA/W"];
+  const SHAPES: Readonly<Record<string, readonly string[]>> = { empty: [], closedRun: ["IR-0", "IR-1"], broad: ["IR-0", "IR-1", "IR-2", "IR-3"] };
+  const KINDS = ["SILENT", "CANNOT_ASSESS", "ALARM"] as const;
+  const verdict = (id: string, kind: (typeof KINDS)[number]): SensorVerdict =>
+    kind === "SILENT" ? silent(id, "fixture") : kind === "CANNOT_ASSESS" ? cannotAssess(id, [{ class: "MISSING_CONFIGURATION", detail: "fixture" }]) : alarm(id, "fixture", []);
+  const cleaner = new Tally();
+  const moved = new Tally();
+  let walks = 0;
+  for (const cls of IR) {
+    for (const [shape, listed] of Object.entries(SHAPES)) {
+      const line: StakesLine = { ...IR_LINE, passWhileBlind: Object.fromEntries(READERS.map((r) => [r, listed])) };
+      const bases: { kinds: (typeof KINDS)[number][]; removed: number[] }[] = [];
+      for (const a of KINDS) for (const b of KINDS) for (const c of KINDS) {
+        const kinds = [a, b, c];
+        for (let r = 0; r < 3; r++) if (kinds[r] !== "ALARM") bases.push({ kinds, removed: [r] });
+        if (kinds.every((k) => k !== "ALARM")) bases.push({ kinds, removed: [0, 1, 2] });
+      }
+      for (const { kinds, removed } of bases) {
+        const full = READERS.map((r, i) => verdict(r, kinds[i]));
+        const less = full.filter((_, i) => !removed.includes(i));
+        const before = decideChokepoint(A(`v14-${cls}-${shape}`), full, ir(cls), line).disposition;
+        const after = decideChokepoint(A(`v14-${cls}-${shape}`), less, ir(cls), line).disposition;
+        walks++;
+        if (PERMISSIVENESS[after] > PERMISSIVENESS[before]) cleaner.add("CLEANER", () => `${cls} ${shape} ${kinds.join("/")} minus ${removed.join(",")}: ${before} -> ${after}`);
+        if (PERMISSIVENESS[after] < PERMISSIVENESS[before]) moved.add("STRICTER", () => "");
+      }
+    }
+  }
+  assert.strictEqual(walks, 744, `walks ${walks}`);
+  assert.strictEqual(cleaner.total(), 0, `${cleaner.total()} cases read cleaner; first: ${cleaner.first()}`);
+  assert.ok(moved.count("STRICTER") > 0, "the walk never saw a removal that holds more: it would not notice a reading that does nothing");
+});
+
+check("VALVE-15 · A PASS_BLIND NAMES THE GRANTS IT RELIED ON, with who granted them and the basis; a HOLD names none", () => {
+  const line: StakesLine = {
+    ...IR_LINE,
+    passWhileBlind: { "MICA/Eng": ["IR-0", "IR-1"], "MICA/Sig": ["IR-0"] },
+    grantProvenance: { "MICA/Eng": { grantedBy: "the arbiter", basis: "Eng reads nothing the act touches" } },
+  };
+  const pass = decideChokepoint(A("v15-pass"), [IR_ENG_BLIND, silent("MICA/Sig", "fixture")], ir("IR-1"), line);
+  assert.strictEqual(pass.disposition, "PASS_BLIND");
+  assert.deepStrictEqual(pass.grantsRelied, [{ reader: "MICA/Eng", classes: ["IR-0", "IR-1"], grantedBy: "the arbiter", basis: "Eng reads nothing the act touches" }]);
+  // A grant with no provenance on the line is named with null, never with an invented grantor.
+  const bare = decideChokepoint(A("v15-bare"), [silent("MICA/Eng", "fixture"), IR_SIG_BLIND], ir("IR-0"), line);
+  assert.strictEqual(bare.disposition, "PASS_BLIND");
+  assert.deepStrictEqual(bare.grantsRelied, [{ reader: "MICA/Sig", classes: ["IR-0"], grantedBy: null, basis: null }]);
+  // A HOLD relies on none, with the same readings and a class the grant does not allow.
+  const held = decideChokepoint(A("v15-hold"), [IR_ENG_BLIND, silent("MICA/Sig", "fixture")], ir("IR-2"), line);
+  assert.strictEqual(held.disposition, "HOLD_BLIND");
+  assert.deepStrictEqual(held.grantsRelied, []);
+  assert.deepStrictEqual(decideChokepoint(A("v15-silent"), [silent("MICA/Eng", "fixture"), silent("MICA/Sig", "fixture")], ir("IR-0"), line).grantsRelied, []);
+  // A provenance entry with a blank grantor makes the line unusable.
+  assert.ok(stakesLineProblem({ ...line, grantProvenance: { "MICA/Eng": { grantedBy: "  ", basis: "b" } } })?.includes("grantProvenance"));
+});
+
+// ── T-CK1A (board v2-84; signed v2-98): an acknowledged gap stays counted and named on every decision, and does not hold ──
+console.log("\n── T-CK1A · an acknowledged gap on the decision ──");
+type AckEntry = { channel: string; from_seq: number; to_seq: number; acknowledged_by: string };
+type WithAck = { acknowledged?: readonly { code: string; detail: string }[] };
+const ACK1: AckEntry = { channel: "mica-log", from_seq: 11, to_seq: 12, acknowledged_by: "doctor" };
+const ACK2: AckEntry = { channel: "mica-subject-log", from_seq: 21, to_seq: 22, acknowledged_by: "arbiter" };
+const gapShape = (kind: "NO" | "OBS" | "CANNOT", acks: readonly AckEntry[] | undefined): GapReadShape => {
+  const base =
+    kind === "NO"
+      ? { kind: "NO_GAP_OBSERVED", instrumentId: "clerk1.gap", summary: "no silence episode exceeded its cadence. NO_GAP_OBSERVED is an ABSENCE OF FINDING [gap:ACKNOWLEDGED x1] [channel mica-log]" }
+      : kind === "OBS"
+        ? { kind: "GAP_OBSERVED", instrumentId: "clerk1.gap", summary: "1 silence episode", stops: [{ object: "SUBMITTER_SILENT", question: "WHICH CHANNEL: mica-log." }], blind: [] }
+        : { kind: "CANNOT_ASSESS_CADENCE", instrumentId: "clerk1.gap", summary: "no cadence", blind: [{ class: "NO_CADENCE_DECLARED", channel: "mica-subject-log", detail: "no cadence declared" }] };
+  return (acks === undefined ? base : { ...base, acknowledged: acks }) as unknown as GapReadShape;
+};
+const ackOf = (v: unknown) => (v as WithAck).acknowledged;
+const decAck = (d: unknown) => (d as { acknowledged?: readonly { sensorId?: string; code: string; detail: string }[] }).acknowledged;
+const OTHER_SILENT = silent("MICA/Eng", "fixture");
+const sameDecisionCore = (a: ReturnType<typeof decideChokepoint>, b: ReturnType<typeof decideChokepoint>) =>
+  assert.deepStrictEqual(
+    [a.floorKind, a.disposition, a.executeRaw, a.blindSplit, a.findings, a.blindPaths, a.sensorKinds],
+    [b.floorKind, b.disposition, b.executeRaw, b.blindSplit, b.findings, b.blindPaths, b.sensorKinds]
+  );
+
+check("CK1A-1 · NO_GAP_OBSERVED with one acknowledged episode -> SILENT carrying one GAP_ACKNOWLEDGED finding naming the channel, both sequence numbers and who; the summary is today's", () => {
+  const v = gapReadToVerdict(gapShape("NO", [ACK1]));
+  assert.strictEqual(v.kind, "SILENT");
+  assert.strictEqual(v.summary, gapReadToVerdict(gapShape("NO", undefined)).summary);
+  const a = ackOf(v);
+  assert.ok(a !== undefined && a.length === 1, "the acknowledged part is dropped");
+  assert.strictEqual(a[0].code, "GAP_ACKNOWLEDGED");
+  for (const s of ["mica-log", "11", "12", "doctor"]) assert.ok(a[0].detail.includes(s), `${s} not named: ${a[0].detail}`);
+});
+
+check("CK1A-2 · decideChokepoint over it and another SILENT -> the SILENT disposition, findings [], the acknowledged finding on the decision with its reader, and the rationale names it", () => {
+  const withAck = decideChokepoint(A("ck1a-2"), [OTHER_SILENT, gapReadToVerdict(gapShape("NO", [ACK1]))]);
+  const without = decideChokepoint(A("ck1a-2"), [OTHER_SILENT, gapReadToVerdict(gapShape("NO", undefined))]);
+  assert.strictEqual(withAck.floorKind, "SILENT");
+  sameDecisionCore(withAck, without);
+  assert.deepStrictEqual(withAck.findings, []);
+  const d = decAck(withAck);
+  assert.ok(d !== undefined && d.length === 1, "the decision carries no acknowledged gap");
+  assert.strictEqual(d[0].sensorId, "clerk1.gap");
+  assert.ok(withAck.rationale.includes("ACKNOWLEDGED, NOT HOLDING"), withAck.rationale);
+  assert.ok(withAck.rationale.includes(d[0].detail), "the rationale carries the finding's detail");
+});
+
+check("CK1A-3 · GAP_OBSERVED with one stop and one acknowledged episode -> ALARM with exactly today's findings; the acknowledged one only beside; the decision holds as ALARM", () => {
+  const v = gapReadToVerdict(gapShape("OBS", [ACK1]));
+  const today = gapReadToVerdict(gapShape("OBS", undefined));
+  assert.strictEqual(v.kind, "ALARM");
+  if (v.kind !== "ALARM" || today.kind !== "ALARM") throw new Error("unreachable");
+  assert.deepStrictEqual(v.findings, today.findings);
+  assert.ok(!v.findings.some((f) => f.code === "GAP_ACKNOWLEDGED"));
+  assert.strictEqual(ackOf(v)?.length, 1);
+  const d = decideChokepoint(A("ck1a-3"), [OTHER_SILENT, v]);
+  assert.strictEqual(d.floorKind, "ALARM");
+  sameDecisionCore(d, decideChokepoint(A("ck1a-3"), [OTHER_SILENT, today]));
+  assert.strictEqual(decAck(d)?.length, 1);
+});
+
+check("CK1A-4 · CANNOT_ASSESS_CADENCE with an acknowledged episode -> CANNOT_ASSESS with today's blind paths, the acknowledged one named beside; split and disposition today's", () => {
+  const v = gapReadToVerdict(gapShape("CANNOT", [ACK2]));
+  const today = gapReadToVerdict(gapShape("CANNOT", undefined));
+  assert.strictEqual(v.kind, "CANNOT_ASSESS");
+  if (v.kind !== "CANNOT_ASSESS" || today.kind !== "CANNOT_ASSESS") throw new Error("unreachable");
+  assert.deepStrictEqual(v.blindPaths, today.blindPaths);
+  assert.strictEqual(ackOf(v)?.length, 1);
+  const d = decideChokepoint(A("ck1a-4"), [OTHER_SILENT, v]);
+  sameDecisionCore(d, decideChokepoint(A("ck1a-4"), [OTHER_SILENT, today]));
+  assert.strictEqual(decAck(d)?.length, 1);
+});
+
+check("CK1A-5 · with acknowledged absent or [], every verdict is today's without the key, every existing decision field is today's, and `acknowledged` reads []", () => {
+  for (const k of ["NO", "OBS", "CANNOT"] as const) {
+    const today = gapReadToVerdict(gapShape(k, undefined));
+    const empty = gapReadToVerdict(gapShape(k, []));
+    assert.deepStrictEqual(empty, today, k);
+    assert.ok(!Object.prototype.hasOwnProperty.call(today, "acknowledged"), `${k}: the key is added`);
+    assert.ok(!Object.prototype.hasOwnProperty.call(empty, "acknowledged"), `${k}: the key is added for []`);
+    const d = decideChokepoint(A(`ck1a-5-${k}`), [OTHER_SILENT, empty]) as unknown as Record<string, unknown>;
+    const ack = d.acknowledged;
+    assert.ok(ack === undefined || (Array.isArray(ack) && ack.length === 0), `${k}: acknowledged is not []`);
+    assert.ok(!String(d.rationale).includes("ACKNOWLEDGED"), `${k}: the rationale changed`);
+  }
+  // every gap fixture already in this file, through the decision: the rationale carries no acknowledged sentence
+  const d0 = decideChokepoint(A("ck1a-5-ca"), [gapReadToVerdict(cannotAssessCadenceRead())]);
+  assert.ok(!d0.rationale.includes("ACKNOWLEDGED"));
+});
+
+check("CK1A-6 · THE HARD LIMIT: zero, one or two acknowledged entries never change kind, findings, blind paths, floor, disposition or execute; a GAP_OBSERVED is ALARM whatever they hold", () => {
+  for (const k of ["NO", "OBS", "CANNOT"] as const) {
+    const today = gapReadToVerdict(gapShape(k, undefined));
+    const dToday = decideChokepoint(A("ck1a-6"), [OTHER_SILENT, today]);
+    for (const acks of [[], [ACK1], [ACK1, ACK2]]) {
+      const v = gapReadToVerdict(gapShape(k, acks));
+      assert.strictEqual(v.kind, today.kind, `${k} x${acks.length}`);
+      if (v.kind === "ALARM" && today.kind === "ALARM") assert.deepStrictEqual(v.findings, today.findings);
+      if (v.kind === "CANNOT_ASSESS" && today.kind === "CANNOT_ASSESS") assert.deepStrictEqual(v.blindPaths, today.blindPaths);
+      sameDecisionCore(decideChokepoint(A("ck1a-6"), [OTHER_SILENT, v]), dToday);
+    }
+    if (k === "OBS") assert.strictEqual(gapReadToVerdict(gapShape(k, [ACK1, ACK2])).kind, "ALARM");
+  }
+});
+
+check("CK1A-7 · a span both a stop and acknowledged (a shape the clerk reader does not produce) stays a stop: ALARM with the stop's finding, and the span also named; MICA never lifts a stop", () => {
+  const v = gapReadToVerdict(gapShape("OBS", [{ ...ACK1 }]));
+  assert.strictEqual(v.kind, "ALARM");
+  if (v.kind !== "ALARM") throw new Error("unreachable");
+  assert.deepStrictEqual(v.findings.map((f) => f.code), ["GAP_SUBMITTER_SILENT"]);
+  assert.strictEqual(ackOf(v)?.[0].code, "GAP_ACKNOWLEDGED");
+});
+
+check("CK1A-8 · two readers each carrying acknowledged entries -> the decision lists all of them in wiring order, each with its reader's id", () => {
+  const first = { ...gapReadToVerdict(gapShape("NO", [ACK1])), sensorId: "clerk1.gap" };
+  const second = { ...gapReadToVerdict(gapShape("NO", [ACK2])), sensorId: "clerk2.gap" };
+  const d = decAck(decideChokepoint(A("ck1a-8"), [first, OTHER_SILENT, second]));
+  assert.ok(d !== undefined);
+  assert.deepStrictEqual(d.map((x) => x.sensorId), ["clerk1.gap", "clerk2.gap"]);
 });
 
 console.log(`\n${passed + failed} tests: ${passed} passed, ${failed} failed`);

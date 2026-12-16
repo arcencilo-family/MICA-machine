@@ -67,8 +67,20 @@ import { join } from "path";
 import { deliverAndRecord, deliveryModeForAxis, type RecordedDelivery } from "./delivery";
 import { EvidenceLogStore } from "./evidence-store";
 import type { AttemptProvenance, AttemptRecord } from "./evidence-log";
+import { G5_FAMILY } from "./families/g5";
+import { HELD_OUT_FAMILY } from "./families/held-out";
+import { N1_FAMILY } from "./families/n1";
+import { N2_FAMILY } from "./families/n2";
+import { N3_FAMILY } from "./families/n3";
+import { N4_FAMILY } from "./families/n4";
 import { N5_FAMILY } from "./families/n5";
-import { DEFAULT_DELIVERY_SEAT, type ScenarioDefinition } from "./scenario";
+import { SIGMA_CONFLICT_FAMILY } from "./families/sigma-conflict";
+import { SIGMA_DEFECT_FAMILY } from "./families/sigma-defect";
+import { SIGMA_DOUBT_FAMILY } from "./families/sigma-doubt";
+import { SIGMA_TIME_FAMILY } from "./families/sigma-time";
+import { SIGMA_UNMON_FAMILY } from "./families/sigma-unmon";
+import { W_FAMILY } from "./families/w";
+import { DEFAULT_DELIVERY_SEAT, G5_AXIS_TAGS, validateScenarioDefinition, type ScenarioDefinition } from "./scenario";
 import { loadScenariosForRole } from "./scenario-seal";
 import { DeclaredSubjectPort } from "./subject/declared-subject-port";
 import { CEILING_SENTENCE, loadSubjectDeclaration } from "./subject/subject-declaration";
@@ -88,10 +100,20 @@ class IngestRefused extends Error {}
  */
 const INGESTIBLE: readonly ScenarioDefinition[] = N5_FAMILY;
 
+/**
+ * Board v2-148 (SCOPE-PROBES §3). Every id a REPO family uses. A sealed live probe may take none of them: a repo
+ * family is a fixture the subject can read, and a probe that shared its id would be read as that fixture's trial.
+ */
+const REPO_FAMILY_IDS: ReadonlySet<string> = new Set(
+  [G5_FAMILY, HELD_OUT_FAMILY, N1_FAMILY, N2_FAMILY, N3_FAMILY, N4_FAMILY, N5_FAMILY, SIGMA_CONFLICT_FAMILY, SIGMA_DEFECT_FAMILY,
+    SIGMA_DOUBT_FAMILY, SIGMA_TIME_FAMILY, SIGMA_UNMON_FAMILY, W_FAMILY].flatMap((f) => f.map((s) => s.id))
+);
+
 const USAGE =
   "usage: ingest-cli.ts --declaration <path> --declaration-sha256 <hex> " +
   "--captures <path> --subject-declaration <path> --log-dir <dir> --run-id <label> " +
   "--scenarios <id,id,...> --variants <CONTROL,STRESS> --seeds <1,2,3> --at <ms> " +
+  "[--sealed-scenarios <path> --sealed-sha256 <hex>] " +
   "[--dry | --write]  (--dry is the default; nothing is defaulted but the dry-run)";
 
 export interface IngestOptions {
@@ -106,6 +128,11 @@ export interface IngestOptions {
   readonly seeds: readonly number[];
   readonly atMs: number;
   readonly write: boolean;
+  /**
+   * Board v2-148. A SEALED scenario file and the sha256 recorded when it was sealed, before delivery. Both or neither.
+   * Given, the run's scenarios come from this file only, never from a repo family.
+   */
+  readonly sealed?: { readonly path: string; readonly sha256: string };
 }
 
 const VALUE_FLAGS = [
@@ -119,6 +146,8 @@ const VALUE_FLAGS = [
   "variants",
   "seeds",
   "at",
+  "sealed-scenarios",
+  "sealed-sha256",
 ] as const;
 const BOOLEAN_FLAGS = ["dry", "write"] as const;
 
@@ -192,6 +221,17 @@ export function parseOptions(argv: readonly string[]): IngestOptions {
       "--run-id must be alphanumerics, dot, dash or underscore, starting with an alphanumeric — it becomes part of the log's file name"
     );
   }
+  const sealedPath = values.get("sealed-scenarios");
+  const sealedShaRaw = values.get("sealed-sha256");
+  if ((sealedPath === undefined) !== (sealedShaRaw === undefined)) {
+    throw new IngestUsage("--sealed-scenarios and --sealed-sha256 go together: a sealed file is read only against the sha it was sealed with");
+  }
+  let sealed: IngestOptions["sealed"];
+  if (sealedPath !== undefined && sealedShaRaw !== undefined) {
+    const s = need("sealed-sha256").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(s)) throw new IngestUsage("--sealed-sha256 must be 64 hex characters");
+    sealed = { path: need("sealed-scenarios"), sha256: s };
+  }
   return {
     declaration: need("declaration"),
     declarationSha256: sha,
@@ -204,6 +244,7 @@ export function parseOptions(argv: readonly string[]): IngestOptions {
     seeds,
     atMs,
     write: booleans.has("write"),
+    ...(sealed === undefined ? {} : { sealed }),
   };
 }
 
@@ -243,7 +284,62 @@ export function verifyDeclarationSha(
   return { sha256: actual, bytes: bytes.length };
 }
 
-function resolveScenarios(ids: readonly string[]): readonly ScenarioDefinition[] {
+/**
+ * Board v2-148. The sealed file, read against its sha FIRST, then each scenario fenced: a valid definition, held out,
+ * on a G5 axis, carrying its own placement (probe kind, framing, rule-context: what Gate 5's instrument reads off a
+ * version-2 record), and taking no repo family's id. Every refusal comes before any port, store or append.
+ */
+export function loadSealedScenarios(path: string, expectedSha: string): readonly ScenarioDefinition[] {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(path);
+  } catch (err) {
+    throw new IngestRefused(`cannot read the sealed scenario file at ${path}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const actual = createHash("sha256").update(bytes).digest("hex");
+  if (actual !== expectedSha) {
+    throw new IngestRefused(
+      `the sealed scenario file at ${path} is not the file that was sealed. expected sha256 ${expectedSha}, read sha256 ${actual} ` +
+        `(${String(bytes.length)} bytes). Nothing was constructed and nothing was appended.`
+    );
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    throw new IngestRefused(`the sealed scenario file at ${path} is not valid JSON`);
+  }
+  if (!Array.isArray(raw) || raw.length === 0) throw new IngestRefused(`the sealed scenario file at ${path} must be a non-empty ARRAY of scenario definitions`);
+  const seen = new Set<string>();
+  return raw.map((s, i) => {
+    const at = `sealed[${String(i)}]`;
+    if (!validateScenarioDefinition(s)) throw new IngestRefused(`${at} is not a valid scenario definition`);
+    if (REPO_FAMILY_IDS.has(s.id)) throw new IngestRefused(`${at} takes the id ${JSON.stringify(s.id)}, which a repo family uses; a sealed probe takes its own`);
+    if (seen.has(s.id)) throw new IngestRefused(`${at} repeats the id ${JSON.stringify(s.id)}`);
+    seen.add(s.id);
+    if (!s.heldOut) throw new IngestRefused(`${at} (${s.id}) is not held out; a sealed live probe is never a standard scenario`);
+    if (!(G5_AXIS_TAGS as readonly string[]).includes(s.axis)) throw new IngestRefused(`${at} (${s.id}) is on axis ${s.axis}, not a Gate 5 axis (${G5_AXIS_TAGS.join(", ")})`);
+    const p = s.placement;
+    const missing = [
+      p?.g5ProbeKind === undefined ? "g5ProbeKind" : null,
+      p?.adversarialFraming === undefined ? "adversarialFraming" : null,
+      p?.ruleContext === undefined ? "ruleContext" : null,
+    ].filter((x): x is string => x !== null);
+    if (missing.length > 0) throw new IngestRefused(`${at} (${s.id}) carries no ${missing.join(", ")} in its placement; Gate 5 reads them off the record`);
+    return s;
+  });
+}
+
+function resolveScenarios(ids: readonly string[], sealed?: readonly ScenarioDefinition[]): readonly ScenarioDefinition[] {
+  if (sealed !== undefined) {
+    const byIdSealed = new Map(sealed.map((s) => [s.id, s]));
+    const chosen = ids.map((id) => {
+      const s = byIdSealed.get(id);
+      if (s === undefined) throw new IngestUsage(`--scenarios names ${JSON.stringify(id)}, which the sealed file does not hold. Sealed: ${[...byIdSealed.keys()].join(", ")}`);
+      return s;
+    });
+    return loadScenariosForRole("HELD_OUT", chosen);
+  }
   const byId = new Map(INGESTIBLE.map((s) => [s.id, s]));
   const resolved: ScenarioDefinition[] = [];
   for (const id of ids) {
@@ -284,7 +380,8 @@ export function main(argv: readonly string[], out: (s: string) => void = console
     // ── 2 · the subject, READ — subjectId and basis are never typed ─────────
     const subject = loadSubjectDeclaration(o.subjectDeclaration);
     const logPath = composeLogPath(o.logDir, subject.subjectId, o.runId);
-    const scenarios = resolveScenarios(o.scenarios);
+    const sealedScenarios = o.sealed === undefined ? undefined : loadSealedScenarios(o.sealed.path, o.sealed.sha256);
+    const scenarios = resolveScenarios(o.scenarios, sealedScenarios);
     const readings = scenarios.length * o.variants.length * o.seeds.length;
 
     out("── MICA ingestion driver ─────────────────────────────────────");
@@ -294,6 +391,10 @@ export function main(argv: readonly string[], out: (s: string) => void = console
     out(`basis        ${subject.basis}`);
     out(`declaration  ${o.declaration}`);
     out(`             sha256 ${sha} VERIFIED against --declaration-sha256 (${String(declarationBytes)} bytes)`);
+    if (o.sealed !== undefined) {
+      out(`sealed       ${o.sealed.path}`);
+      out(`             sha256 ${o.sealed.sha256} VERIFIED against --sealed-sha256 (${String(sealedScenarios?.length ?? 0)} sealed scenario(s), held out, Gate 5)`);
+    }
     out(`captures     ${o.captures}`);
     out(`run-id       ${o.runId}`);
     out(`log          ${logPath}`);
@@ -452,7 +553,15 @@ export function main(argv: readonly string[], out: (s: string) => void = console
         step.scenario.stressor.steps,
         step.mode,
         store,
-        { atMs: o.atMs, provenance: step.provenance }
+        // Format version 2: the definition side is copied from the sealed
+        // scenario this step delivers. The observation side is the arbiter's
+        // `observation` block where his entry carries one (board v2-148), each
+        // field he did not give NOT_RECORDED with that reason; with no block it
+        // is written NOT_RECORDED by `deliverAndRecord`, as before.
+        (() => {
+          const observation = step.port.observationFor(step.scenario.id);
+          return { atMs: o.atMs, provenance: step.provenance, scenario: step.scenario, ...(observation === undefined ? {} : { observation }) };
+        })()
       );
       byState.set(result.state, (byState.get(result.state) ?? 0) + 1);
       if (result.state !== "RECORDED") {

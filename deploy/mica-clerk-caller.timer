@@ -17,12 +17,21 @@
 # same shape mica-registrar's poll-driven cadence self-corrects by.
 # ─────────────────────────────────────────────────────────────────────────────
 
+# ── T-K1 FLOOR (2026-11-25, the arbiter's ruling (2), board v2-78): every 5 minutes ──
+#   A time schedule is the floor: 5 minutes for the test, the arbiter's calibration act. The service now runs with
+#   --floor-stamp, so every run arrives at the clerk on each channel, and the declared cadence (period 5 min, grace
+#   the arbiter's) measures this schedule. AccuracySec=1s: systemd's default lets a calendar run fire up to 1 min
+#   late, which the grace would otherwise have to absorb. Rollback: the daily file of 2d4ac70. The cadence packet is
+#   ~/mica-dev/wip/cadence-v1/PACKET.md; step A installs this file from the laid tree.
+# ─────────────────────────────────────────────────────────────────────────────
+
 [Unit]
-Description=MICA S109-B — daily run of mica-clerk-caller
+Description=MICA S109-B — mica-clerk-caller every 5 minutes (T-K1 floor, board v2-78)
 Documentation=file:///opt/mica-machine/deploy/mica-clerk-caller.service
 
 [Timer]
-OnCalendar=daily
+OnCalendar=*:0/5
+AccuracySec=1s
 Persistent=true
 Unit=mica-clerk-caller.service
 

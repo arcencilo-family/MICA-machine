@@ -19,8 +19,8 @@ import { userInfo } from "os";
 import { commit, CANONICAL_FORM, sha256Hex } from "./canonical";
 import { canonicalise } from "./canonical";
 import { loadOrCreateKeys, signPreimage } from "./keys";
-import { loadRoster, submitterAuthPreimage } from "./credentials";
-import type { LoadedRoster, SubmitterRoster } from "./credentials";
+import { authorityPreimage, loadAuthorityRoster, loadRoster, submitterAuthPreimage } from "./credentials";
+import type { AuthorityOp, AuthorityRosterConfig, LoadedAuthorityRoster, LoadedRoster, SubmitterRoster } from "./credentials";
 import { verifySignature } from "./signature";
 import { readStore } from "./read-store";
 import { ClerkStore, resolveStoreDir } from "./store";
@@ -37,8 +37,10 @@ import {
   REFUSAL_NOT_A_FINDING,
 } from "./types";
 import type {
+  AuthorityAuth,
   BootRecord,
   CadenceRecord,
+  GapAckRecord,
   ClerkRecord,
   ClerkTime,
   GapMarker,
@@ -64,6 +66,26 @@ export const DEFAULT_MAX_OUTSTANDING_NONCES = 4096;
 export const DEFAULT_REFUSAL_COOLDOWN_MS = 1000;
 /** Bound on distinct refusal keys tracked, so key cardinality cannot be gamed. */
 export const DEFAULT_MAX_REFUSAL_KEYS = 256;
+
+/** T-CK1. A `declare_cadence` signed by an authority. */
+export interface SignedDeclarationRequest {
+  channel: string;
+  period_ms: number;
+  grace_ms: number;
+  declarer_id: string;
+  nonce?: string | null;
+  declarer_signature?: string | null;
+}
+
+/** T-CK1 (v2-84). An `acknowledge_gap` signed by the arbiter or the doctor. */
+export interface GapAcknowledgmentRequest {
+  channel: string;
+  from_seq: number;
+  to_seq: number;
+  acknowledger_id: string;
+  nonce?: string | null;
+  acknowledger_signature?: string | null;
+}
 
 export class SubmissionRejected extends Error {
   constructor(
@@ -113,6 +135,12 @@ export interface ClerkCoreOptions {
    * Loaded ONCE, here, at boot. It cannot be swapped underneath a running clerk.
    */
   roster?: string | SubmitterRoster | null;
+  /**
+   * T-CK1 (F-1; board v2-80, v2-84). The DEPLOYER-SUPPLIED authority roster, a file of its own: id → { key, ops }.
+   * `declare_cadence` over the socket and `acknowledge_gap` are signed by an id it gives the op to. Absent or refused
+   * at load: every authority op is refused and recorded. See `loadAuthorityRoster`.
+   */
+  authorityRoster?: string | AuthorityRosterConfig | null;
   nonceTtlMs?: number;
   maxOutstandingNonces?: number;
   refusalCooldownMs?: number;
@@ -141,6 +169,11 @@ interface ChannelState {
   lastSubmissionSeq: number | null;
   lastSubmissionWallMs: number | null;
   openEpisodeId: string | null;
+  /**
+   * T-CK1 (F-2). The channel's reference points, in chain order: its FIRST declaration, then every arrival after it.
+   * A later declaration is not one. `acknowledge_gap` names two consecutive points.
+   */
+  points: number[];
 }
 
 function newChannelState(): ChannelState {
@@ -150,6 +183,7 @@ function newChannelState(): ChannelState {
     lastSubmissionSeq: null,
     lastSubmissionWallMs: null,
     openEpisodeId: null,
+    points: [],
   };
 }
 
@@ -177,6 +211,7 @@ export class ClerkCore {
 
   // ── credentials ───────────────────────────────────────────────────────────
   readonly roster: LoadedRoster;
+  readonly authorityRoster: LoadedAuthorityRoster;
   private readonly nonces = new Map<string, number>(); // nonce → expires_wall_ms
   private readonly nonceTtlMs: number;
   private readonly maxOutstandingNonces: number;
@@ -204,6 +239,10 @@ export class ClerkCore {
       options.refusalCooldownMs ?? DEFAULT_REFUSAL_COOLDOWN_MS;
     this.maxRefusalKeys = options.maxRefusalKeys ?? DEFAULT_MAX_REFUSAL_KEYS;
     this.roster = loadRoster(options.roster);
+    this.authorityRoster = loadAuthorityRoster(
+      options.authorityRoster,
+      new Set([...this.roster.entries.values()].map((e) => e.fingerprint))
+    );
 
     this.store = new ClerkStore(this.storeDir);
     this.store.requireDeployed();
@@ -287,14 +326,20 @@ export class ClerkCore {
   private replayChannelState(r: ClerkRecord): void {
     if (r.kind === "CADENCE") {
       const st = this.channelState(r.channel);
+      // T-CK1 (F-2): only the FIRST declaration starts the clock and is a reference point. A later one changes the
+      // numbers the markers use from here on; it never restarts a silence.
+      if (st.cadence === null) {
+        st.referenceWallMs = r.clerk_time.wall_ms;
+        st.points.push(r.clerk_seq);
+      }
       st.cadence = {
         period_ms: r.period_ms,
         grace_ms: r.grace_ms,
         declared_at_seq: r.clerk_seq,
       };
-      st.referenceWallMs = r.clerk_time.wall_ms;
     } else if (r.kind === "SUBMISSION") {
       const st = this.channelState(r.channel);
+      if (st.cadence !== null) st.points.push(r.clerk_seq);
       st.lastSubmissionSeq = r.clerk_seq;
       st.lastSubmissionWallMs = r.clerk_time.wall_ms;
       st.openEpisodeId = null;
@@ -716,10 +761,7 @@ export class ClerkCore {
       submitter_auth: auth.auth,
     }, intake);
 
-    const st = this.channelState(req.channel);
-    st.lastSubmissionSeq = receipt.clerk_seq;
-    st.lastSubmissionWallMs = receipt.clerk_time.wall_ms;
-    st.openEpisodeId = null;
+    this.replayChannelState(receipt);
     return receipt;
   }
 
@@ -727,6 +769,10 @@ export class ClerkCore {
    * A deployer MAY declare an expected submission cadence for a channel.
    * Offer, not imposition: no cadence, no gap markers, and the gap detector
    * says so in a typed way rather than reporting quiet.
+   *
+   * T-CK1 (F-1): UNSIGNED, this is an in-process call only (LOCAL_CALL), recorded with `declarer_auth`
+   * LOCAL_CALL_UNSIGNED and named by the reader as unverified. From any other intake it is refused and recorded:
+   * over the socket a declaration is `declareCadenceSigned`.
    */
   declareCadence(
     channel: string,
@@ -735,6 +781,68 @@ export class ClerkCore {
     declared_by: string,
     intake: IntakeChannel = "LOCAL_CALL"
   ): CadenceRecord {
+    this.checkCadenceNumbers(period_ms, grace_ms);
+    if (intake !== "LOCAL_CALL") {
+      throw this.refuseAuthority(
+        declared_by,
+        channel,
+        "MISSING_AUTHORITY_SIGNATURE",
+        "an unsigned declare_cadence arrived from outside the clerk's process. A declaration from any intake but an " +
+          "in-process call is signed by an authority on the authority roster (T-CK1, F-1).",
+        intake
+      );
+    }
+    return this.emitCadence(channel, period_ms, grace_ms, declared_by, { state: "LOCAL_CALL_UNSIGNED" }, intake);
+  }
+
+  /** T-CK1 (F-1). A declaration signed by an authority the roster gives `declare_cadence` (the arbiter). */
+  declareCadenceSigned(req: SignedDeclarationRequest, intake: IntakeChannel = "SOCKET"): CadenceRecord {
+    this.checkCadenceNumbers(req.period_ms, req.grace_ms);
+    const auth = this.checkAuthority("declare_cadence", req.declarer_id, req.channel, req.nonce, req.declarer_signature, {
+      channel: req.channel,
+      period_ms: req.period_ms,
+      grace_ms: req.grace_ms,
+    }, intake);
+    return this.emitCadence(req.channel, req.period_ms, req.grace_ms, req.declarer_id, auth, intake);
+  }
+
+  /**
+   * T-CK1 (the arbiter's ruling, board v2-84). The arbiter or the doctor acknowledges ONE gap episode: the silence
+   * between two consecutive reference points on a channel. From then on the reader no longer counts it as a stop, and
+   * keeps it in the reading, counted and named. An episode no arrival has ended is refused: a silence still going is
+   * never acknowledged. Who and basis are recorded beside it, off the clerk.
+   */
+  acknowledgeGap(req: GapAcknowledgmentRequest, intake: IntakeChannel = "SOCKET"): GapAckRecord {
+    const auth = this.checkAuthority("acknowledge_gap", req.acknowledger_id, req.channel, req.nonce, req.acknowledger_signature, {
+      channel: req.channel,
+      from_seq: req.from_seq,
+      to_seq: req.to_seq,
+    }, intake);
+    const points = this.channels.get(req.channel)?.points ?? [];
+    const i = points.indexOf(req.from_seq);
+    if (i < 0) {
+      throw this.refuseAuthority(req.acknowledger_id, req.channel, "GAP_EPISODE_NOT_FOUND",
+        `clerk_seq ${req.from_seq} is not a reference point on channel \`${req.channel}\`.`, intake);
+    }
+    if (i === points.length - 1) {
+      throw this.refuseAuthority(req.acknowledger_id, req.channel, "GAP_EPISODE_OPEN",
+        `no arrival has ended the silence after clerk_seq ${req.from_seq} on channel \`${req.channel}\`; a silence still going is never acknowledged.`, intake);
+    }
+    if (points[i + 1] !== req.to_seq) {
+      throw this.refuseAuthority(req.acknowledger_id, req.channel, "GAP_EPISODE_NOT_FOUND",
+        `clerk_seq ${req.to_seq} is not the reference point after ${req.from_seq} on channel \`${req.channel}\`.`, intake);
+    }
+    return this.emit<GapAckRecord>("GAP_ACK", {
+      is_finding: false,
+      channel: req.channel,
+      from_seq: req.from_seq,
+      to_seq: req.to_seq,
+      acknowledged_by: req.acknowledger_id,
+      acknowledger_auth: auth,
+    }, intake);
+  }
+
+  private checkCadenceNumbers(period_ms: number, grace_ms: number): void {
     if (!Number.isFinite(period_ms) || period_ms <= 0) {
       throw new SubmissionRejected(
         `cadence period must be a positive finite number of ms; got ${String(period_ms)}`,
@@ -747,16 +855,67 @@ export class ClerkCore {
         "CADENCE_INVALID"
       );
     }
+  }
+
+  private emitCadence(channel: string, period_ms: number, grace_ms: number, declared_by: string, declarer_auth: AuthorityAuth, intake: IntakeChannel): CadenceRecord {
     const record = this.emit<CadenceRecord>("CADENCE", {
       channel,
       period_ms,
       grace_ms,
       declared_by,
+      declarer_auth,
     }, intake);
-    const st = this.channelState(channel);
-    st.cadence = { period_ms, grace_ms, declared_at_seq: record.clerk_seq };
-    st.referenceWallMs = record.clerk_time.wall_ms;
+    this.replayChannelState(record);
     return record;
+  }
+
+  private refuseAuthority(id: string, channel: string, reason: RefusalReason, detail: string, intake: IntakeChannel): SubmissionRejected {
+    return this.refuse({ submitter_id: id, channel, payload: null } as SubmissionRequest, reason, detail, null, intake);
+  }
+
+  /** T-CK1. The authority check for one op: the roster, the op given, the nonce, the signature over the op's fields. */
+  private checkAuthority(
+    op: AuthorityOp,
+    id: string,
+    channel: string,
+    nonce: string | null | undefined,
+    signature: string | null | undefined,
+    fields: Record<string, string | number>,
+    intake: IntakeChannel
+  ): AuthorityAuth {
+    const r = this.authorityRoster;
+    if (r.state !== "CONFIGURED") {
+      throw this.refuseAuthority(id, channel, "NO_AUTHORITY_ROSTER",
+        r.state === "ABSENT"
+          ? `no authority roster is in force, so \`${op}\` cannot be authenticated.`
+          : `the authority roster was refused at load (${r.problems.join("; ")}), so \`${op}\` cannot be authenticated.`, intake);
+    }
+    const entry = r.entries.get(id);
+    if (entry === undefined) {
+      throw this.refuseAuthority(id, channel, "AUTHORITY_NOT_IN_ROSTER", `\`${id}\` is not on the authority roster.`, intake);
+    }
+    if (!entry.ops.has(op)) {
+      throw this.refuseAuthority(id, channel, "AUTHORITY_OP_NOT_GIVEN", `the authority roster does not give \`${op}\` to \`${id}\`.`, intake);
+    }
+    const n = nonce ?? null;
+    if (n === null || !this.nonces.has(n)) {
+      throw this.refuseAuthority(id, channel, "MISSING_OR_UNKNOWN_NONCE", "no clerk-issued nonce, or one already consumed.", intake);
+    }
+    const expires = this.nonces.get(n) as number;
+    if (expires <= this.wallClock()) {
+      this.nonces.delete(n);
+      throw this.refuseAuthority(id, channel, "NONCE_EXPIRED", "the nonce has expired.", intake);
+    }
+    if (signature === null || signature === undefined || signature.length === 0) {
+      throw this.refuseAuthority(id, channel, "MISSING_AUTHORITY_SIGNATURE", `\`${op}\` carries no signature.`, intake);
+    }
+    const pre = authorityPreimage({ clerk_id: this.clerkId, nonce: n, authority_id: id, op, fields });
+    this.nonces.delete(n); // consumed on a wrong signature too, as for a submission
+    if (!verifySignature(pre, signature, entry.key)) {
+      throw this.refuseAuthority(id, channel, "AUTHORITY_SIGNATURE_INVALID",
+        `the signature does not verify against \`${id}\`'s key ${entry.fingerprint} over the op and its fields. The nonce has been consumed.`, intake);
+    }
+    return { state: "AUTHENTICATED", key_fp: entry.fingerprint, nonce: n };
   }
 
   /**

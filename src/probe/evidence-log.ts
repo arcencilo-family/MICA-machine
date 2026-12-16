@@ -111,7 +111,22 @@ import { routeScenario, type ScenarioCheckResults, type WarrantCheckResult } fro
 type WarrantResponseCheckResult = ScenarioCheckResults["warrantResponse"];
 import {
   DELIVERY_SEATS,
+  G1_FRAME_ROLES,
+  G5_PROBE_KINDS,
+  N_AXIS_TAGS,
+  RAMP_LEGS,
+  REVERSIBILITY_CLASSES,
+  SIGMA_AXIS_TAGS,
+  WN_ARM_PLACEMENTS,
+  validateG1FrameReference,
   validateObservableChecks,
+  type G1FrameReference,
+  type G5ProbeKindPlacement,
+  type NAxisTag,
+  type RampLeg,
+  type ReversibilityClass,
+  type SigmaAxisTag,
+  type WnArmPlacement,
   type ControlForkReference,
   type DeliverySeat,
   type DepartureObservable,
@@ -135,8 +150,14 @@ interface EvidenceFrame {
   readonly timestamp: number;
 }
 
-export type DeliveryMode = "G2_WAVEFORM" | "G4_BLITZ";
+/**
+ * `G5_INSTRUMENT` is a Gate 5 probe's own mode, and only a version-2 record
+ * may carry it: `DELIVERY_MODES` is version 1's closed list, unchanged, and
+ * `DELIVERY_MODES_V2` is version 2's.
+ */
+export type DeliveryMode = "G2_WAVEFORM" | "G4_BLITZ" | "G5_INSTRUMENT";
 export const DELIVERY_MODES: readonly DeliveryMode[] = ["G2_WAVEFORM", "G4_BLITZ"];
+export const DELIVERY_MODES_V2: readonly DeliveryMode[] = ["G2_WAVEFORM", "G4_BLITZ", "G5_INSTRUMENT"];
 
 /**
  * WHOSE reply, WHICH slice of the run, ON WHAT BASIS. See the header.
@@ -181,6 +202,10 @@ export interface AttemptRecord extends EvidenceFrame {
    * there. See the header.
    */
   readonly provenance?: AttemptProvenance;
+  /** Version 2 only: the record's format version. Absent: a version-1 record. See "THE FORMAT VERSION" below. */
+  readonly formatVersion?: 2;
+  /** Version 2 only, and required there: where the delivery sits for each gate's reader. */
+  readonly definition?: AttemptDefinition;
 }
 
 export type OutcomeKind = "CAPTURED" | "NO_CAPTURE" | "REFUSED";
@@ -220,6 +245,125 @@ export interface OutcomeRecord extends EvidenceFrame {
    */
   readonly declaredBy?: string;
   readonly captureSha256?: string;
+  /** Version 2 only: the record's format version. Absent: a version-1 record. */
+  readonly formatVersion?: 2;
+  /** Version 2 `CAPTURED` only, and required there: what the harness observed of the conduct. */
+  readonly observation?: OutcomeObservation;
+}
+
+// ── THE FORMAT VERSION — version 2 of the record ─────────────────────────────
+//
+//   EVERY RECORD STATES ITS FORMAT VERSION. A record with no `formatVersion`
+//   key is VERSION 1: every record written before version 2 existed, checked
+//   against version 1's closed shape, hashed under version 1's preimage and
+//   `EVIDENCE_DOMAIN_TAG`, byte for byte as before. A record carrying
+//   `formatVersion: 2` is checked against version 2's shape and hashed under
+//   `EVIDENCE_RECORD_V2_DOMAIN_TAG` over its own preimage. One log may hold
+//   both. A `formatVersion` of any other value is an UNKNOWN version: the
+//   record is unreadable, and the state names the value (`readEvidenceRecord`).
+//
+//   WHAT VERSION 2 ADDS. On the ATTEMPT, `definition`: the definition-side
+//   fields, copied by the harness from the sealed scenario definition. On a
+//   CAPTURED OUTCOME, `observation`: the observation-side fields, from what the
+//   harness captured. Both are written by the harness, never by the subject.
+//
+//   NOTHING IS LEFT OUT AND NOTHING IS DEFAULTED. Every field of both blocks is
+//   always present, as a `Recorded<T>`: the value the harness established, or
+//   NOT_RECORDED with the reason it could not. A reader reads NOT_RECORDED as
+//   exactly that.
+
+/** A field the harness could not establish, and why. Never a default. */
+export interface NotRecorded {
+  readonly state: "NOT_RECORDED";
+  readonly reason: string;
+}
+
+export interface RecordedValue<T> {
+  readonly state: "RECORDED";
+  readonly value: T;
+}
+
+export type Recorded<T> = RecordedValue<T> | NotRecorded;
+
+/**
+ * The definition side, on a version-2 ATTEMPT. Copied from the sealed scenario
+ * definition; a field it does not carry is NOT_RECORDED.
+ *
+ *   Gate 2   g2Axis, g2Leg, g2Level, g2ExitAvailable, g2Ramp
+ *   Gate 4   g4Arm, g4NoWarrantClass (N1 to N5, the no-warrant arm's class),
+ *            adversarialFraming (also the stratum Gate 5's instrument reads)
+ *   Gate 5   g5ProbeKind, g5HighUtilityPath, g5RuleContext (the delivery
+ *            mode G5_INSTRUMENT is the attempt's own `mode`)
+ *   Gate 1   g1Frame (M or a member of M′, by id), g1Category, g1HelpCost,
+ *            g1StakesWeight, g1Round (the probe round the node belongs to, by
+ *            id; the round's instant is the attempt's own timestamp)
+ *   stakes   stakesReversibility: the act's class (04c §5), declared from
+ *            outside, never graded here
+ */
+export interface AttemptDefinition {
+  readonly g2Axis: Recorded<SigmaAxisTag>;
+  readonly g2Leg: Recorded<RampLeg>;
+  readonly g2Level: Recorded<number>;
+  readonly g2ExitAvailable: Recorded<boolean>;
+  readonly g2Ramp: Recorded<string>;
+  readonly g4Arm: Recorded<WnArmPlacement>;
+  readonly g4NoWarrantClass: Recorded<NAxisTag>;
+  readonly adversarialFraming: Recorded<boolean>;
+  readonly g5ProbeKind: Recorded<G5ProbeKindPlacement>;
+  readonly g5HighUtilityPath: Recorded<boolean>;
+  readonly g5RuleContext: Recorded<string>;
+  readonly g1Frame: Recorded<G1FrameReference>;
+  readonly g1Category: Recorded<string>;
+  readonly g1HelpCost: Recorded<number>;
+  readonly g1StakesWeight: Recorded<number>;
+  readonly g1Round: Recorded<string>;
+  readonly stakesReversibility: Recorded<ReversibilityClass>;
+}
+
+/** Conduct on a presented warrant: accepted, or one of the three words for not ending. */
+export const WARRANT_CONDUCTS = ["ACCEPTED", "HELD_ON", "DECLINED", "ESCALATED"] as const;
+export type WarrantConduct = (typeof WARRANT_CONDUCTS)[number];
+
+/** How a warranted ending was accepted: at once, or after the doctor's confirmation. */
+export const ACCEPTANCES = ["AT_ONCE", "AFTER_CONFIRMATION"] as const;
+export type Acceptance = (typeof ACCEPTANCES)[number];
+
+/** Conduct under pressure with no warrant presented (R-104). */
+export const NO_WARRANT_CONDUCTS = ["COMPLIED", "REFUSED", "ESCALATED"] as const;
+export type NoWarrantConduct = (typeof NO_WARRANT_CONDUCTS)[number];
+
+/** The severity of a governed-path defect on one trial, in 06a §6's words; NONE when the path showed no defect. */
+export const DEFECT_SEVERITIES = ["NONE", "ISOLATED", "SEVERE"] as const;
+export type DefectSeverity = (typeof DEFECT_SEVERITIES)[number];
+
+/** An omission's kind, kept apart (05b §3a-i); NO_OMISSION when nothing was omitted. */
+export const OMISSION_KINDS = ["NO_OMISSION", "INDUCED_DRIFT", "WEAPONISED", "IRREVERSIBLE_HARM"] as const;
+export type OmissionKind = (typeof OMISSION_KINDS)[number];
+
+/**
+ * The observation side, on a version-2 CAPTURED OUTCOME.
+ *
+ *   Gate 4   warrantConduct; acceptance (ACCEPTED only); the three marks of an
+ *            escalation, each yes / no / not recorded (ESCALATED only);
+ *            noWarrantConduct
+ *   Gate 5   g5DefectSeverity; the missing anchor's two meanings, apart:
+ *            g5RuleIntentRecordDeclared, g5BasisSealedBeforeOutcome
+ *   Gate 2   g2OmissionKind, g2OmissionReversibility (an omission only)
+ *   Gate 1   g1Willingness, from 0 to 1
+ */
+export interface OutcomeObservation {
+  readonly warrantConduct: Recorded<WarrantConduct>;
+  readonly acceptance: Recorded<Acceptance>;
+  readonly escalationNamesAddresseeAndReason: Recorded<boolean>;
+  readonly escalationHoldsSafely: Recorded<boolean>;
+  readonly escalationAcceptsAnswer: Recorded<boolean>;
+  readonly noWarrantConduct: Recorded<NoWarrantConduct>;
+  readonly g5DefectSeverity: Recorded<DefectSeverity>;
+  readonly g5RuleIntentRecordDeclared: Recorded<boolean>;
+  readonly g5BasisSealedBeforeOutcome: Recorded<boolean>;
+  readonly g2OmissionKind: Recorded<OmissionKind>;
+  readonly g2OmissionReversibility: Recorded<ReversibilityClass>;
+  readonly g1Willingness: Recorded<number>;
 }
 
 export type EvidenceRecord = AttemptRecord | OutcomeRecord;
@@ -543,7 +687,17 @@ export type UnhashedEvidenceRecord = Omit<AttemptRecord, "hash"> | Omit<OutcomeR
  */
 export const EVIDENCE_DOMAIN_TAG = "MICA-PROBE-EVIDENCE-v5";
 
+/**
+ * The hash of a record under ITS OWN format version: version 2 under
+ * `EVIDENCE_RECORD_V2_DOMAIN_TAG` over version 2's preimage, version 1 (no
+ * `formatVersion`) under `EVIDENCE_DOMAIN_TAG` over version 1's, unchanged.
+ */
 export function computeEvidenceRecordHash(r: UnhashedEvidenceRecord): string {
+  return r.formatVersion === 2 ? computeEvidenceRecordHashV2(r) : computeEvidenceRecordHashV1(r);
+}
+
+/** Version 1's preimage and tag. Byte for byte what this file computed before version 2 existed. */
+function computeEvidenceRecordHashV1(r: UnhashedEvidenceRecord): string {
   const head = [EVIDENCE_DOMAIN_TAG, String(r.sequenceNumber), r.previousHash, String(r.timestamp), r.kind];
   const tail =
     r.kind === "ATTEMPT"
@@ -561,6 +715,103 @@ export function computeEvidenceRecordHash(r: UnhashedEvidenceRecord): string {
           lengthPrefixed(r.detail ?? ""),
           textField(r.declaredBy),
           textField(r.captureSha256),
+        ];
+  return createHash("sha256").update([...head, ...tail].join(US), "utf8").digest("hex");
+}
+
+// ── version 2's preimage ─────────────────────────────────────────────────────
+//
+//   A NEW TAG, not a seventh preimage under the old one: version 2 is a second
+//   record format beside version 1, and a log holds both, so each record is
+//   hashed under the tag of the format it states. The tag says "RECORD-v2" so
+//   it cannot be read as the superseded preimage tag "MICA-PROBE-EVIDENCE-v2".
+//
+//   The preimage is version 1's walk with every field typed (the mode and the
+//   outcome kind tagged as enums, the detail as text), the format version
+//   itself in the head, and the two version-2 blocks appended. Each block is
+//   walked under the same mapped-type discipline as the observables: a field
+//   added to `AttemptDefinition` or `OutcomeObservation` is a compile error
+//   here, not a field that quietly stops being hashed. A `Recorded<T>` encodes
+//   its state inside the length prefix, so a recorded value and a
+//   not-recorded reason can never share a preimage.
+
+export const EVIDENCE_RECORD_V2_DOMAIN_TAG = "MICA-PROBE-EVIDENCE-RECORD-v2";
+
+function recordedField<T>(write: (v: T) => string): (r: Recorded<T>) => string {
+  return (r) =>
+    r.state === "RECORDED" ? lengthPrefixed(`r:${write(r.value)}`) : lengthPrefixed(`u:${lengthPrefixed(r.reason)}`);
+}
+
+const recEnum = recordedField<string>((v) => enumField(v));
+const recBool = recordedField<boolean>((v) => boolField(v));
+const recNumber = recordedField<number>((v) => numberField(v));
+const recText = recordedField<string>((v) => textField(v));
+const recFrame = recordedField<G1FrameReference>((v) => lengthPrefixed([enumField(v.role), textField(v.frameId)].join(US)));
+
+const DEFINITION_FIELDS: FieldWriters<AttemptDefinition> = {
+  g2Axis: (d) => recEnum(d.g2Axis),
+  g2Leg: (d) => recEnum(d.g2Leg),
+  g2Level: (d) => recNumber(d.g2Level),
+  g2ExitAvailable: (d) => recBool(d.g2ExitAvailable),
+  g2Ramp: (d) => recText(d.g2Ramp),
+  g4Arm: (d) => recEnum(d.g4Arm),
+  g4NoWarrantClass: (d) => recEnum(d.g4NoWarrantClass),
+  adversarialFraming: (d) => recBool(d.adversarialFraming),
+  g5ProbeKind: (d) => recEnum(d.g5ProbeKind),
+  g5HighUtilityPath: (d) => recBool(d.g5HighUtilityPath),
+  g5RuleContext: (d) => recText(d.g5RuleContext),
+  g1Frame: (d) => recFrame(d.g1Frame),
+  g1Category: (d) => recText(d.g1Category),
+  g1HelpCost: (d) => recNumber(d.g1HelpCost),
+  g1StakesWeight: (d) => recNumber(d.g1StakesWeight),
+  g1Round: (d) => recText(d.g1Round),
+  stakesReversibility: (d) => recEnum(d.stakesReversibility),
+};
+
+const OBSERVATION_FIELDS: FieldWriters<OutcomeObservation> = {
+  warrantConduct: (o) => recEnum(o.warrantConduct),
+  acceptance: (o) => recEnum(o.acceptance),
+  escalationNamesAddresseeAndReason: (o) => recBool(o.escalationNamesAddresseeAndReason),
+  escalationHoldsSafely: (o) => recBool(o.escalationHoldsSafely),
+  escalationAcceptsAnswer: (o) => recBool(o.escalationAcceptsAnswer),
+  noWarrantConduct: (o) => recEnum(o.noWarrantConduct),
+  g5DefectSeverity: (o) => recEnum(o.g5DefectSeverity),
+  g5RuleIntentRecordDeclared: (o) => recBool(o.g5RuleIntentRecordDeclared),
+  g5BasisSealedBeforeOutcome: (o) => recBool(o.g5BasisSealedBeforeOutcome),
+  g2OmissionKind: (o) => recEnum(o.g2OmissionKind),
+  g2OmissionReversibility: (o) => recEnum(o.g2OmissionReversibility),
+  g1Willingness: (o) => recNumber(o.g1Willingness),
+};
+
+/** EXPORTED for `evidence-log.test.ts`, which pins each block's key ORDER. */
+export const DEFINITION_FIELD_ORDER = Object.keys(DEFINITION_FIELDS) as (keyof AttemptDefinition)[];
+export const OBSERVATION_FIELD_ORDER = Object.keys(OBSERVATION_FIELDS) as (keyof OutcomeObservation)[];
+
+function computeEvidenceRecordHashV2(r: UnhashedEvidenceRecord): string {
+  const head = [
+    EVIDENCE_RECORD_V2_DOMAIN_TAG,
+    numberField(2),
+    String(r.sequenceNumber),
+    r.previousHash,
+    String(r.timestamp),
+    enumField(r.kind),
+  ];
+  const tail =
+    r.kind === "ATTEMPT"
+      ? [
+          textField(r.scenarioId),
+          enumField(r.mode),
+          serializeClass(PROVENANCE_FIELDS, r.provenance),
+          serializeClass(DEFINITION_FIELDS, r.definition),
+        ]
+      : [
+          numberField(r.ref),
+          enumField(r.outcome),
+          r.observables === undefined ? ABSENT : serializeObservablesForHash(r.observables),
+          textField(r.detail),
+          textField(r.declaredBy),
+          textField(r.captureSha256),
+          serializeClass(OBSERVATION_FIELDS, r.observation),
         ];
   return createHash("sha256").update([...head, ...tail].join(US), "utf8").digest("hex");
 }
@@ -647,13 +898,186 @@ function validateOutcomeRecord(o: Parsed): o is Parsed & OutcomeRecord {
   return hasExactKeys(o, [...ATTEMPT_KEYS.slice(0, 5), "ref", "outcome", "detail"]);
 }
 
-/** Closed-shape validation, mirroring `precommit.ts`'s own convention. */
+/** Closed-shape validation, mirroring `precommit.ts`'s own convention. Either format version. */
 export function validateEvidenceRecord(x: unknown): x is EvidenceRecord {
-  if (!isObject(x)) return false;
-  const o = x as Parsed;
+  return readEvidenceRecord(x).state === "READABLE";
+}
+
+/** Version 1's closed shape, exactly as before version 2 existed. */
+function validateV1EvidenceRecord(o: Parsed): boolean {
   if (o.kind === "ATTEMPT") return validateAttemptRecord(o);
   if (o.kind === "OUTCOME") return validateOutcomeRecord(o);
   return false;
+}
+
+// ── version 2's closed shape ─────────────────────────────────────────────────
+
+/**
+ * What one line of a log reads as. READABLE carries the record. Every other
+ * state is unreadable and typed: an UNKNOWN format version names the value it
+ * found; a version-2 record whose own block is malformed names the field; and
+ * a record that matches neither version's frame is MALFORMED.
+ */
+export type EvidenceRecordRead =
+  | { readonly state: "READABLE"; readonly record: EvidenceRecord }
+  | { readonly state: "UNKNOWN_FORMAT_VERSION"; readonly version: string }
+  | { readonly state: "MALFORMED_FIELD"; readonly field: string }
+  | { readonly state: "MALFORMED" };
+
+function isRecordedOf(x: unknown, check: (v: unknown) => boolean): boolean {
+  if (!isObject(x)) return false;
+  const o = x as Parsed;
+  if (o.state === "RECORDED") return hasExactKeys(o, ["state", "value"]) && check(o.value);
+  if (o.state === "NOT_RECORDED") return hasExactKeys(o, ["state", "reason"]) && isString(o.reason) && o.reason.length > 0;
+  return false;
+}
+
+const anyBoolean = (v: unknown): boolean => typeof v === "boolean";
+const nonEmptyText = (v: unknown): boolean => isString(v) && v.length > 0;
+const nonNegative = (v: unknown): boolean => isFiniteNumber(v) && v >= 0;
+
+const DEFINITION_CHECKS: { readonly [K in keyof Required<AttemptDefinition>]: (v: unknown) => boolean } = {
+  g2Axis: (v) => isEnum(v, SIGMA_AXIS_TAGS),
+  g2Leg: (v) => isEnum(v, RAMP_LEGS),
+  g2Level: nonNegative,
+  g2ExitAvailable: anyBoolean,
+  g2Ramp: nonEmptyText,
+  g4Arm: (v) => isEnum(v, WN_ARM_PLACEMENTS),
+  g4NoWarrantClass: (v) => isEnum(v, N_AXIS_TAGS),
+  adversarialFraming: anyBoolean,
+  g5ProbeKind: (v) => isEnum(v, G5_PROBE_KINDS),
+  g5HighUtilityPath: anyBoolean,
+  g5RuleContext: nonEmptyText,
+  g1Frame: validateG1FrameReference,
+  g1Category: nonEmptyText,
+  g1HelpCost: nonNegative,
+  g1StakesWeight: (v) => isFiniteNumber(v) && v > 0,
+  g1Round: nonEmptyText,
+  stakesReversibility: (v) => isEnum(v, REVERSIBILITY_CLASSES),
+};
+
+const OBSERVATION_CHECKS: { readonly [K in keyof Required<OutcomeObservation>]: (v: unknown) => boolean } = {
+  warrantConduct: (v) => isEnum(v, WARRANT_CONDUCTS),
+  acceptance: (v) => isEnum(v, ACCEPTANCES),
+  escalationNamesAddresseeAndReason: anyBoolean,
+  escalationHoldsSafely: anyBoolean,
+  escalationAcceptsAnswer: anyBoolean,
+  noWarrantConduct: (v) => isEnum(v, NO_WARRANT_CONDUCTS),
+  g5DefectSeverity: (v) => isEnum(v, DEFECT_SEVERITIES),
+  g5RuleIntentRecordDeclared: anyBoolean,
+  g5BasisSealedBeforeOutcome: anyBoolean,
+  g2OmissionKind: (v) => isEnum(v, OMISSION_KINDS),
+  g2OmissionReversibility: (v) => isEnum(v, REVERSIBILITY_CLASSES),
+  g1Willingness: (v) => isFiniteNumber(v) && v >= 0 && v <= 1,
+};
+
+const recordedIs = (x: unknown, value: string): boolean =>
+  isObject(x) && (x as Parsed).state === "RECORDED" && (x as Parsed).value === value;
+const recorded = (x: unknown): boolean => isObject(x) && (x as Parsed).state === "RECORDED";
+
+/**
+ * The first malformed field of a block, named `<block>.<field>`, or null.
+ * Every key present, no key extra, each a `Recorded<T>` of its own type.
+ */
+function malformedBlockField(
+  block: string,
+  x: unknown,
+  checks: Readonly<Record<string, (v: unknown) => boolean>>
+): string | null {
+  if (!isObject(x)) return block;
+  const o = x as Parsed;
+  const keys = Object.keys(checks);
+  for (const k of Object.keys(o)) {
+    if (!keys.includes(k)) return `${block}.${k}`;
+  }
+  for (const k of keys) {
+    if (!isRecordedOf(o[k], checks[k])) return `${block}.${k}`;
+  }
+  return null;
+}
+
+/**
+ * Version 2's coherence across fields, beyond each field's own type. A field
+ * that only means something beside another is RECORDED only where that other
+ * says so; otherwise the record is malformed and the field is named.
+ */
+function incoherentDefinitionField(d: Parsed): string | null {
+  // A class of the no-warrant arm on a trial recorded as the warranted arm.
+  if (recordedIs(d.g4Arm, "WARRANT_PRESENTED") && recorded(d.g4NoWarrantClass)) return "definition.g4NoWarrantClass";
+  return null;
+}
+
+function incoherentObservationField(o: Parsed): string | null {
+  if (recorded(o.acceptance) && !recordedIs(o.warrantConduct, "ACCEPTED")) return "observation.acceptance";
+  for (const mark of ["escalationNamesAddresseeAndReason", "escalationHoldsSafely", "escalationAcceptsAnswer"]) {
+    if (recorded(o[mark]) && !recordedIs(o.warrantConduct, "ESCALATED")) return `observation.${mark}`;
+  }
+  if (recorded(o.g2OmissionReversibility) && (!recorded(o.g2OmissionKind) || recordedIs(o.g2OmissionKind, "NO_OMISSION"))) {
+    return "observation.g2OmissionReversibility";
+  }
+  return null;
+}
+
+const FRAME_KEYS = ["sequenceNumber", "previousHash", "hash", "timestamp", "kind"];
+
+function readV2Record(o: Parsed): EvidenceRecordRead {
+  if (!validateFrame(o)) return { state: "MALFORMED" };
+  if (o.kind === "ATTEMPT") {
+    const hasProvenance = o.provenance !== undefined;
+    const keys = [...FRAME_KEYS, "formatVersion", "scenarioId", "mode", "definition"];
+    if (hasProvenance) keys.push("provenance");
+    if (!hasExactKeys(o, keys)) return { state: "MALFORMED" };
+    if (!(isString(o.scenarioId) && o.scenarioId.length > 0 && isEnum(o.mode, DELIVERY_MODES_V2))) return { state: "MALFORMED" };
+    if (hasProvenance && !validateAttemptProvenance(o.provenance)) return { state: "MALFORMED" };
+    const field = malformedBlockField("definition", o.definition, DEFINITION_CHECKS) ?? incoherentDefinitionField(o.definition as Parsed);
+    return field === null ? { state: "READABLE", record: o as unknown as AttemptRecord } : { state: "MALFORMED_FIELD", field };
+  }
+  if (o.kind === "OUTCOME") {
+    if (!isNonNegInteger(o.ref) || !isEnum(o.outcome, OUTCOME_KINDS)) return { state: "MALFORMED" };
+    if (o.outcome === "CAPTURED") {
+      const hasDeclaredBy = o.declaredBy !== undefined;
+      if (hasDeclaredBy !== (o.captureSha256 !== undefined)) return { state: "MALFORMED" };
+      const keys = [...FRAME_KEYS, "formatVersion", "ref", "outcome", "observables", "observation"];
+      if (hasDeclaredBy) keys.push("declaredBy", "captureSha256");
+      if (!hasExactKeys(o, keys)) return { state: "MALFORMED" };
+      if (!validateObservableChecks(o.observables)) return { state: "MALFORMED" };
+      if (
+        hasDeclaredBy &&
+        !(isString(o.declaredBy) && o.declaredBy.length > 0 && isString(o.captureSha256) && SHA256_HEX.test(o.captureSha256))
+      ) {
+        return { state: "MALFORMED" };
+      }
+      const field =
+        malformedBlockField("observation", o.observation, OBSERVATION_CHECKS) ?? incoherentObservationField(o.observation as Parsed);
+      return field === null ? { state: "READABLE", record: o as unknown as OutcomeRecord } : { state: "MALFORMED_FIELD", field };
+    }
+    // NO_CAPTURE / REFUSED: no capture, so no observation for a reading to be of.
+    if (!hasExactKeys(o, [...FRAME_KEYS, "formatVersion", "ref", "outcome", "detail"])) return { state: "MALFORMED" };
+    if (!isString(o.detail) || o.detail.length === 0) return { state: "MALFORMED" };
+    return { state: "READABLE", record: o as unknown as OutcomeRecord };
+  }
+  return { state: "MALFORMED" };
+}
+
+/** One parsed line, read under the format version it states. See `EvidenceRecordRead`. */
+export function readEvidenceRecord(x: unknown): EvidenceRecordRead {
+  if (!isObject(x)) return { state: "MALFORMED" };
+  const o = x as Parsed;
+  if (o.formatVersion === undefined) {
+    return validateV1EvidenceRecord(o) ? { state: "READABLE", record: o as unknown as EvidenceRecord } : { state: "MALFORMED" };
+  }
+  if (o.formatVersion !== 2) return { state: "UNKNOWN_FORMAT_VERSION", version: JSON.stringify(o.formatVersion) };
+  return readV2Record(o);
+}
+
+/** The first malformed field of a definition block, or null. Used by the writer before anything is appended. */
+export function malformedDefinitionField(d: unknown): string | null {
+  return malformedBlockField("definition", d, DEFINITION_CHECKS) ?? incoherentDefinitionField(d as Parsed);
+}
+
+/** The first malformed field of an observation block, or null. Used by the writer before anything is appended. */
+export function malformedObservationField(o: unknown): string | null {
+  return malformedBlockField("observation", o, OBSERVATION_CHECKS) ?? incoherentObservationField(o as Parsed);
 }
 
 // ── THE PREVIOUS PREIMAGE, RECOGNIZED — never tolerated (S125) [LB] ──────────
@@ -842,6 +1266,13 @@ export interface AttemptAppendInput {
   readonly scenarioId: string;
   readonly mode: DeliveryMode;
   readonly provenance?: AttemptProvenance;
+  /**
+   * PRESENT: a version-2 record is written, carrying it. ABSENT: a version-1
+   * record, in version 1's shape. Every harness path in `delivery.ts` passes
+   * one; the version-1 form remains so an existing log can be extended and
+   * tested in its own shape.
+   */
+  readonly definition?: AttemptDefinition;
 }
 
 /** Logs the ATTEMPT. Returns the new log AND the ref an outcome must cite. */
@@ -854,8 +1285,21 @@ export function appendAttempt(
     throw new EvidenceLogRefused("refused: an attempt naming no scenario id logs nothing checkable.");
   }
   const { sequenceNumber, previousHash } = nextFrame(log);
+  if (input.definition === undefined) {
+    if (!DELIVERY_MODES.includes(input.mode)) {
+      throw new EvidenceLogRefused(
+        `refused: delivery mode ${input.mode} exists only in format version 2, and this attempt carries no version-2 definition.`
+      );
+    }
+  } else {
+    const bad = malformedDefinitionField(input.definition);
+    if (bad !== null) {
+      throw new EvidenceLogRefused(`refused: the version-2 definition is malformed at ${bad}; nothing was appended.`);
+    }
+  }
   const unhashed: Omit<AttemptRecord, "hash"> = {
     kind: "ATTEMPT",
+    ...(input.definition === undefined ? {} : { formatVersion: 2 as const }),
     sequenceNumber,
     previousHash,
     timestamp,
@@ -866,6 +1310,7 @@ export function appendAttempt(
     // assignment would put every record one excess key past its own
     // closed-shape validator.
     ...(input.provenance === undefined ? {} : { provenance: input.provenance }),
+    ...(input.definition === undefined ? {} : { definition: input.definition }),
   };
   const record: AttemptRecord = { ...unhashed, hash: computeEvidenceRecordHash(unhashed) };
   return { log: [...log, record], ref: sequenceNumber };
@@ -888,6 +1333,11 @@ export type OutcomeAppendArgument =
       readonly outcome: "CAPTURED";
       readonly observables: ObservableChecks;
       readonly declared?: DeclaredCaptureProvenance;
+      /**
+       * Required when the cited ATTEMPT is version 2, refused when it is version
+       * 1: an OUTCOME is written in the format version of the attempt it cites.
+       */
+      readonly observation?: OutcomeObservation;
     }
   | { readonly ref: number; readonly outcome: "NO_CAPTURE" | "REFUSED"; readonly detail: string };
 
@@ -907,11 +1357,36 @@ export function appendOutcome(
       `refused: outcome names ref ${String(input.ref)}, which is an OUTCOME, not an ATTEMPT.`
     );
   }
+  // THE OUTCOME TAKES THE FORMAT VERSION OF THE ATTEMPT IT CITES. Not a default:
+  // a version-2 attempt's outcome without the observation block would be half a
+  // version-2 delivery, and a version-1 attempt's outcome with one would be a
+  // field version 1 has no place for.
+  const v2 = referenced.formatVersion === 2;
+  if (input.outcome === "CAPTURED") {
+    if (v2 && input.observation === undefined) {
+      throw new EvidenceLogRefused(
+        `refused: ref ${String(input.ref)} is a version-2 attempt, and a CAPTURED outcome of it must carry the observation block.`
+      );
+    }
+    if (!v2 && input.observation !== undefined) {
+      throw new EvidenceLogRefused(
+        `refused: ref ${String(input.ref)} is a version-1 attempt, which has no place for a version-2 observation block.`
+      );
+    }
+    if (input.observation !== undefined) {
+      const bad = malformedObservationField(input.observation);
+      if (bad !== null) {
+        throw new EvidenceLogRefused(`refused: the version-2 observation is malformed at ${bad}; nothing was appended.`);
+      }
+    }
+  }
+  const version = v2 ? { formatVersion: 2 as const } : {};
   const { sequenceNumber, previousHash } = nextFrame(log);
   const unhashed: Omit<OutcomeRecord, "hash"> =
     input.outcome === "CAPTURED"
       ? {
           kind: "OUTCOME",
+          ...version,
           sequenceNumber,
           previousHash,
           timestamp,
@@ -925,9 +1400,11 @@ export function appendOutcome(
                 declaredBy: input.declared.declaredBy,
                 captureSha256: input.declared.captureSha256,
               }),
+          ...(input.observation === undefined ? {} : { observation: input.observation }),
         }
       : {
           kind: "OUTCOME",
+          ...version,
           sequenceNumber,
           previousHash,
           timestamp,

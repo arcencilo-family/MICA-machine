@@ -1,0 +1,23 @@
+{
+  "schema": "mica-core-door/ticket/1",
+  "id": "V3-sig-f3-clerk-test",
+  "opens": [
+    "src/mica/sig-f3-clerk.test.ts"
+  ],
+  "defect": {
+    "summary": "src/mica/sig-f3-clerk.test.ts CHANGED UNDER THE GRANTED VERSION 3 SERIES WITH NO DOOR TICKET: it was laid on v0.2-dev by 02-valve-A.patch and 11-repairs-after-review.patch (329f0dd..d57c583), and the core door reads REFUSED on d57c583 because this file drifted from its pin. The change is granted; the door's record of it is what is missing.",
+    "ground": "Grant: the arbiter's grant of the version 3 series, board v2-52. Ruling: board v2-58 (audit, 2026-11-23): one door ticket per changed src/mica file, each citing v2-52 and its patch, re-pinned in one new machine commit; the audit found every drifted file comes from version 3 and nothing from before it differs. The change, step by step, as sha256 of the file's bytes: 02-valve-A.patch (sha256 501bf0002c0dae4d197ac54601cf20b4d290b976b24f77a333ac3befb27e12a2; laid as 346863d, scratch 5918b05): 5263bad25c31df8338e8491e9c09cf15493d30bb645f3049c8f3b098ddcec588 -> f914128aaf503f83a964e7a117553542c965867372b66ea2f815086fea259eee; 11-repairs-after-review.patch (sha256 f974e3c1bc70c9b52ce5bb25f505b1e3d7789b7bde55c1b0d74edee8f40bb026; laid as d57c583, scratch f3890d8): f914128aaf503f83a964e7a117553542c965867372b66ea2f815086fea259eee -> df79514d67cd640d359b77690e23894c7360622e6503c3e301ad5cc2e62376d3. Pin in force before this ticket: 5263bad25c31df8338e8491e9c09cf15493d30bb645f3049c8f3b098ddcec588, equal to the file at 329f0dd."
+  },
+  "expiresAt": "2026-11-30T18:00:00Z",
+  "arbiter": {
+    "word": "Written by the build seat on the arbiter's ruling of 2026-11-23 on the core door (board v2-58), for a change the arbiter granted as part of version 3 (board v2-52). It authorises the re-pin of this one file to its bytes at d57c583 and nothing else, and it is spent in the commit that lands it. The seat wrote these words; the authority is the ruling they cite. expiresAt is the seat's fill, one week, as earlier tickets.",
+    "date": "2026-11-23"
+  },
+  "conditions": [
+    "1. EXACTLY THE GRANTED PATCH: the file moves from 5263bad25c31df8338e8491e9c09cf15493d30bb645f3049c8f3b098ddcec588 to df79514d67cd640d359b77690e23894c7360622e6503c3e301ad5cc2e62376d3, and the difference is exactly the hunks of 02-valve-A.patch and 11-repairs-after-review.patch for this path; before any install the audit checks that, and an extra byte is a stop (v2-58).",
+    "2. NO CORE BYTE MOVES WITH THIS TICKET: the commit that lands it changes only src/core-door/tickets/ and src/core-door/core-inventory.json.",
+    "3. RE-PINNED IN THE SAME COMMIT, SO SPENT ON LANDING: the machine suite reads the core door CLOSED and SHIPPABLE on that commit.",
+    "4. WHAT THIS DOES NOT DO: it does not review the change; the grant (v2-52) and the audit's per-patch check do."
+  ],
+  "base": "d57c583efd2bba5b54cc52d8c3d716fc1e9f560c"
+}

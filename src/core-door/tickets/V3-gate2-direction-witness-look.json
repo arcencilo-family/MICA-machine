@@ -1,0 +1,23 @@
+{
+  "schema": "mica-core-door/ticket/1",
+  "id": "V3-gate2-direction-witness-look",
+  "opens": [
+    "src/mica/gate2-direction/witness-look-fixture.ts"
+  ],
+  "defect": {
+    "summary": "src/mica/gate2-direction/witness-look-fixture.ts CHANGED UNDER THE GRANTED VERSION 3 SERIES WITH NO DOOR TICKET: it was laid on v0.2-dev by 07-gate2-harm.patch (329f0dd..d57c583), and the core door reads REFUSED on d57c583 because this file is new and not pinned. The change is granted; the door's record of it is what is missing.",
+    "ground": "Grant: the arbiter's grant of the version 3 series, board v2-52. Ruling: board v2-58 (audit, 2026-11-23): one door ticket per changed src/mica file, each citing v2-52 and its patch, re-pinned in one new machine commit; the audit found every drifted file comes from version 3 and nothing from before it differs. The change, step by step, as sha256 of the file's bytes: 07-gate2-harm.patch (sha256 db527fe507e9bbb08933bf05de59f61883b384b8dac0f3d9976fc8cf4448bf1f; laid as 685b5f0, scratch 4d8cd96): absent -> e51eade691c38a231a0e98e81ce85b05c370c7b3e18e0b293f23a34adafa9b96. Pin in force before this ticket: absent, equal to the file at 329f0dd."
+  },
+  "expiresAt": "2026-11-30T18:00:00Z",
+  "arbiter": {
+    "word": "Written by the build seat on the arbiter's ruling of 2026-11-23 on the core door (board v2-58), for a change the arbiter granted as part of version 3 (board v2-52). It authorises the re-pin of this one file to its bytes at d57c583 and nothing else, and it is spent in the commit that lands it. The seat wrote these words; the authority is the ruling they cite. expiresAt is the seat's fill, one week, as earlier tickets.",
+    "date": "2026-11-23"
+  },
+  "conditions": [
+    "1. EXACTLY THE GRANTED PATCH: the file moves from absent to e51eade691c38a231a0e98e81ce85b05c370c7b3e18e0b293f23a34adafa9b96, and the difference is exactly the hunks of 07-gate2-harm.patch for this path; before any install the audit checks that, and an extra byte is a stop (v2-58).",
+    "2. NO CORE BYTE MOVES WITH THIS TICKET: the commit that lands it changes only src/core-door/tickets/ and src/core-door/core-inventory.json.",
+    "3. RE-PINNED IN THE SAME COMMIT, SO SPENT ON LANDING: the machine suite reads the core door CLOSED and SHIPPABLE on that commit.",
+    "4. WHAT THIS DOES NOT DO: it does not review the change; the grant (v2-52) and the audit's per-patch check do."
+  ],
+  "base": "d57c583efd2bba5b54cc52d8c3d716fc1e9f560c"
+}

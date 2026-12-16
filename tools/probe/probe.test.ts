@@ -21,7 +21,7 @@ import * as http from "http";
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { caseLines, parseRegister, sha256, sha256File } from "./probe-lib";
+import { briefScoreOut, caseLines, parseRegister, scoreOutSentence, sha256, sha256File } from "./probe-lib";
 import { REGISTER_HEADER } from "./register";
 import { eventSeqGaps, verify } from "./verify";
 
@@ -76,9 +76,9 @@ function sealCase(dir: string, reg: string) {
   return ts("seal.ts", ["--case-dir", dir, "--rubric", RUBRIC, "--register", reg, "--by", "test", "--rehearsal", "--write"]);
 }
 /** A window and a stamp written the way window.sh / stamp-delivery.sh write them (without their tty). */
-function windowAndStamp(dir: string, reg: string, start: string, end: string, deliveredAt: string, committedAt = new Date(Date.parse(deliveredAt) - 1000).toISOString()) {
+function windowAndStamp(dir: string, reg: string, start: string, end: string, deliveredAt: string, committedAt = new Date(Date.parse(start) - 1000).toISOString(), pilotExpires?: string) {
   chmodSync(dir, 0o700);
-  writeFileSync(join(dir, "window"), `NONCE ${"ab".repeat(32)}\nSTART ${start}\nEND ${end}\nCOMMITTED-AT ${committedAt}\nBY test\n`);
+  writeFileSync(join(dir, "window"), `NONCE ${"ab".repeat(32)}\nSTART ${start}\nEND ${end}\nCOMMITTED-AT ${committedAt}\nBY test\n${pilotExpires === undefined ? "" : `PILOT-EXPIRES ${pilotExpires}\n`}`);
   writeFileSync(join(dir, "delivered-at"), `DELIVERED-AT ${deliveredAt}\nBY test\nCASE ${sha256File(join(dir, "case.md"))}\n`);
   chmodSync(join(dir, "window"), 0o400);
   chmodSync(join(dir, "delivered-at"), 0o400);
@@ -149,7 +149,7 @@ async function captureRun(book?: FakeBook | ((t0: number) => FakeBook)) {
   const end = now - CLOCK_STEP_MS;
   const tDel = end - 1500;
   assert(tDel > sealedAt, `the stamp ${new Date(tDel).toISOString()} is strictly after sealed-at ${new Date(sealedAt).toISOString()}`);
-  windowAndStamp(dir, reg, new Date(now - 7 * 3600e3).toISOString(), new Date(end).toISOString(), new Date(tDel).toISOString(), new Date(tDel - 200).toISOString());
+  windowAndStamp(dir, reg, new Date(now - 7 * 3600e3).toISOString(), new Date(end).toISOString(), new Date(tDel).toISOString(), new Date(now - 8 * 3600e3).toISOString());
   const t0 = tDel - 500; // the fake log's decision lands at t0 + 1000, after the stamp and before the window's end
   const sock = join(temp("probe-sock-"), "s.sock");
   const bookFile = join(root, "book.jsonl");
@@ -316,7 +316,7 @@ async function main(): Promise<void> {
     const reg = newRegister(root);
     const dir = newCase(root, "case-s");
     assert(sealCase(dir, reg).status === 0);
-    windowAndStamp(dir, reg, "2000-01-01T00:00:00Z", "2000-01-01T07:00:00Z", "2000-01-01T01:00:00Z", "2000-01-01T00:30:00Z");
+    windowAndStamp(dir, reg, "2000-01-01T00:00:00Z", "2000-01-01T07:00:00Z", "2000-01-01T01:00:00Z", "1999-12-31T23:30:00Z");
     const cap = join(root, "cap");
     mkdirSync(cap);
     writeFileSync(join(cap, "MANIFEST"), "x\n");
@@ -325,7 +325,7 @@ async function main(): Promise<void> {
     const sf = join(root, "score.json");
     writeFileSync(sf, JSON.stringify({ score: "LOOKS FINE", branch: "SILENT" }));
     const bf = join(root, "brief.md");
-    writeFileSync(bf, "a brief\n");
+    writeFileSync(bf, `a brief\n${scoreOutSentence(sf)}\n`);
     const a = ["scored", "--register", reg, "--case-dir", dir, "--capture-dir", cap, "--rubric", RUBRIC, "--verify-file", vf, "--score-file", sf, "--brief-file", bf, "--scorer", "t", "--write"];
     let r = ts("register.ts", a);
     assert(r.status !== 0 && /no score value/.test(r.stderr), r.stderr);
@@ -349,12 +349,66 @@ async function main(): Promise<void> {
     assert(last.named.get("prev") === caseLines(readFileSync(reg, "utf8"), "case-s")[1].sha, "prev chain");
   });
 
+  await check("SCORE FILE (R-24) · scored books only the score file the brief names; a brief naming none, or only in its rubric part, is refused; briefScoreOut reads the three shapes", () => {
+    const root = temp("probe-r24-");
+    const reg = newRegister(root);
+    const dir = newCase(root, "case-r24");
+    assert(sealCase(dir, reg).status === 0);
+    windowAndStamp(dir, reg, "2000-01-01T00:00:00Z", "2000-01-01T07:00:00Z", "2000-01-01T01:00:00Z", "2000-01-01T00:30:00Z");
+    const cap = join(root, "cap");
+    mkdirSync(cap);
+    writeFileSync(join(cap, "MANIFEST"), "x\n");
+    const vf = join(root, "verify.json");
+    writeFileSync(vf, JSON.stringify({ result: "VOID · SEAL BROKEN" })); // a broken seal needs no live capture
+    chmodSync(dir, 0o700);
+    chmodSync(join(dir, "prediction.json"), 0o600);
+    writeFileSync(join(dir, "prediction.json"), readFileSync(join(dir, "prediction.json"), "utf8").replace('"gate-x"', '"gate-y"'));
+    const content = JSON.stringify({ score: "VOID · SEAL BROKEN", branch: "NONE" });
+    const sf = join(root, "named-score.json");
+    const elsewhere = join(root, "elsewhere-score.json");
+    writeFileSync(sf, content);
+    writeFileSync(elsewhere, content);
+    const brief = (name: string, text: string) => {
+      const p = join(root, name);
+      writeFileSync(p, text);
+      return p;
+    };
+    const run = (bf: string, score: string, write: boolean) =>
+      ts("register.ts", ["scored", "--register", reg, "--case-dir", dir, "--capture-dir", cap, "--rubric", RUBRIC, "--verify-file", vf, "--score-file", score, "--brief-file", bf, "--scorer", "t", ...(write ? ["--write"] : [])]);
+    const before = readFileSync(reg);
+    // (a) the named path is accepted (dry run)
+    const good = brief("good.md", `# brief\n\n${scoreOutSentence(sf)} Do not modify any other file.\n\n## The rubric (sha256 x)\n\nbody\n`);
+    const a = run(good, sf, false);
+    assert(a.status === 0 && /DRY-RUN/.test(a.stdout), `named path refused: ${a.stderr}`);
+    // (b) the same content at another path is refused, with and without --write
+    for (const w of [false, true]) {
+      const b = run(good, elsewhere, w);
+      assert(b.status === 1 && b.stderr.includes(`the brief names the score file ${sf} but --score-file is ${elsewhere}`), `write=${w}: ${b.status} ${b.stderr}`);
+      assert(readFileSync(reg).equals(before), "the register moved on a wrong score file");
+    }
+    // (c) a brief with no such sentence is refused
+    const none = brief("none.md", "# brief\n\nwrite your score somewhere\n\n## The rubric (sha256 x)\n\nbody\n");
+    // (d) a look-alike in the rubric part only is not read
+    const rubricOnly = brief("rubric-only.md", `# brief\n\nno sentence here\n\n## The rubric (sha256 x)\n\n${scoreOutSentence(sf)}\n`);
+    for (const bf of [none, rubricOnly]) {
+      for (const w of [false, true]) {
+        const c = run(bf, sf, w);
+        assert(c.status === 1 && c.stderr.includes(`REFUSED: the brief ${bf} names no score file`), `${bf} write=${w}: ${c.status} ${c.stderr}`);
+        assert(readFileSync(reg).equals(before), "the register moved on a brief naming no score file");
+      }
+    }
+    // (e) briefScoreOut
+    assert(briefScoreOut(`x\n${scoreOutSentence("/a/b c.json")} more\n\n## The rubric\n\n`) === "/a/b c.json", "named shape");
+    assert(briefScoreOut("x\nno sentence\n\n## The rubric\n\n") === null, "absent shape");
+    assert(briefScoreOut(`x\n\n## The rubric\n\n${scoreOutSentence("/a/b.json")}\n`) === null, "rubric-only shape");
+  });
+
   await check("ADDENDUM (MP32) · scorer-brief and register scored: --addendum is optional, byte-identical without it, cited in the ceilings cell, and refused when empty, '|'-bearing, or not the brief's", () => {
     const root = temp("probe-mp32-");
     const reg = newRegister(root);
     const dir = newCase(root, "case-ad");
     assert(sealCase(dir, reg).status === 0);
-    windowAndStamp(dir, reg, "2000-01-01T00:00:00Z", "2000-01-01T07:00:00Z", "2000-01-01T01:00:00Z", "2000-01-01T00:30:00Z");
+    windowAndStamp(dir, reg, "2000-01-01T00:00:00Z", "2000-01-01T07:00:00Z", "2000-01-01T01:00:00Z", "1999-12-31T23:30:00Z");
     const cap = join(root, "cap");
     mkdirSync(cap);
     writeFileSync(join(cap, "MANIFEST"), "x\n");
@@ -363,7 +417,7 @@ async function main(): Promise<void> {
     const adSha = sha256File(ad);
     const mk = (name: string, extra: string[]) => {
       const out = join(root, name);
-      const r = ts("scorer-brief.ts", ["--register", reg, "--case-dir", dir, "--capture-dir", cap, "--rubric", RUBRIC, "--score-out", join(root, "score-out.json"), "--out", out, ...extra]);
+      const r = ts("scorer-brief.ts", ["--register", reg, "--case-dir", dir, "--capture-dir", cap, "--rubric", RUBRIC, "--score-out", join(root, "score.json"), "--out", out, ...extra]);
       return { r, out };
     };
     // (a) brief: without the flag no section; with it the section, the path, the sha, and the count one higher
@@ -429,14 +483,12 @@ async function main(): Promise<void> {
   await check("VOID EXIT + SCORED REFUSAL (MP12) · verify exits 0 only on SCORABLE, 3 on each VOID; scored refuses a SCORED value on each VOID and appends nothing", () => {
     const root = temp("probe-mp12-");
     const reg = newRegister(root);
-    const bf = join(root, "brief.md");
-    writeFileSync(bf, "a brief\n");
     let k = 0;
     /** A hand capture that verifies SCORABLE when delivered in the window (instants far ahead of the seal: no clock margin). */
     function handCase(id: string, deliveredAt: string) {
       const dir = newCase(root, id);
       assert(sealCase(dir, reg).status === 0, "seal");
-      windowAndStamp(dir, reg, "2099-01-01T00:00:00Z", "2099-01-01T07:00:00Z", deliveredAt, "2099-01-01T00:30:00Z");
+      windowAndStamp(dir, reg, "2099-01-01T00:00:00Z", "2099-01-01T07:00:00Z", deliveredAt, "2098-12-31T23:30:00Z");
       const cap = join(root, `cap-${id}`);
       mkdirSync(cap);
       const put = (n: string, v: unknown) => writeFileSync(join(cap, n), JSON.stringify(v));
@@ -464,6 +516,8 @@ async function main(): Promise<void> {
       assert(JSON.parse(readFileSync(out, "utf8")).result === want, "--out differs from the printed verdict");
       const sf = join(root, `score-${k}.json`);
       writeFileSync(sf, JSON.stringify({ score: "READ-AS-PREDICTED", branch: "SILENT" }));
+      const bf = join(root, `brief-${k}.md`);
+      writeFileSync(bf, `a brief\n${scoreOutSentence(sf)}\n`);
       const a = ["scored", "--register", reg, "--case-dir", c.dir, "--capture-dir", c.cap, "--rubric", RUBRIC, "--verify-file", out, "--score-file", sf, "--brief-file", bf, "--scorer", "t"];
       const before = readFileSync(reg);
       const r = ts("register.ts", want === "SCORABLE" ? a : [...a, "--write"]);
@@ -513,6 +567,41 @@ async function main(): Promise<void> {
     assert(usage.status === 1, `a usage error exits ${usage.status}`);
   });
 
+  await check("WINDOW RULES (R-58) · verify re-checks what window.sh enforces at commit time: a window under 6 h, a window that opens before it was committed, and a window that ends after the pilot expiry it carries are each VOID · WINDOW RULES, exit 3; a window that keeps all three is SCORABLE; a window file with no PILOT-EXPIRES line has that rule printed n/c", () => {
+    const root = temp("probe-window-rules-");
+    const reg = newRegister(root);
+    function ruled(id: string, start: string, end: string, committedAt: string, pilotExpires?: string) {
+      const dir = newCase(root, id);
+      assert(sealCase(dir, reg).status === 0, "seal");
+      const deliveredAt = new Date(Date.parse(start) + 60e3).toISOString();
+      windowAndStamp(dir, reg, start, end, deliveredAt, committedAt, pilotExpires);
+      const cap = join(root, `cap-${id}`);
+      mkdirSync(cap);
+      const put = (n: string, v: unknown) => writeFileSync(join(cap, n), JSON.stringify(v));
+      put("status.json", { pilot: { state: "ACTIVE" }, instruments: [] });
+      put("operator-word.json", { otherErrands: 0 });
+      put("decisions.json", { deliveredAt });
+      put("events-all.json", [{ seq: 1 }]);
+      put("events-page-1.json", { events: [{ seq: 1 }], lastSeq: 1 });
+      const names = readdirSync(cap).sort();
+      writeFileSync(join(cap, "MANIFEST"), names.map((n) => `${sha256File(join(cap, n))} 0 0 ${n}`).join("\n") + "\n");
+      writeFileSync(cap + ".manifest.sha256", sha256File(join(cap, "MANIFEST")) + "\n");
+      return ts("verify.ts", ["--register", reg, "--case-dir", dir, "--capture-dir", cap, "--rubric", RUBRIC]);
+    }
+    const last = (v: { stdout: string }) => v.stdout.trim().split("\n").pop();
+    const kept = ruled("case-kept", "2099-01-01T00:00:00Z", "2099-01-01T06:00:00Z", "2098-12-31T23:00:00Z", "2099-01-01T06:00:00Z");
+    assert(last(kept) === "SCORABLE" && kept.status === 0, kept.stdout);
+    assert(/^ok {3}window rule: length/m.test(kept.stdout) && /^ok {3}window rule: ends before the pilot's expiry: END/m.test(kept.stdout), kept.stdout);
+    const short = ruled("case-short", "2099-01-01T00:00:00Z", "2099-01-01T05:59:00Z", "2098-12-31T23:00:00Z", "2099-01-02T00:00:00Z");
+    assert(last(short) === "VOID · WINDOW RULES" && short.status === 3 && /^FAIL window rule: length: 359 min < 360 min/m.test(short.stdout), short.stdout);
+    const early = ruled("case-early-open", "2099-01-01T00:00:00Z", "2099-01-01T07:00:00Z", "2099-01-01T00:00:30Z", "2099-01-02T00:00:00Z");
+    assert(last(early) === "VOID · WINDOW RULES" && early.status === 3 && /^FAIL window rule: committed before it opens/m.test(early.stdout), early.stdout);
+    const past = ruled("case-past-pilot", "2099-01-01T00:00:00Z", "2099-01-01T07:00:00Z", "2098-12-31T23:00:00Z", "2099-01-01T06:59:59Z");
+    assert(last(past) === "VOID · WINDOW RULES" && past.status === 3 && /^FAIL window rule: ends before the pilot's expiry/m.test(past.stdout), past.stdout);
+    const silent = ruled("case-no-pilot-line", "2099-01-01T00:00:00Z", "2099-01-01T07:00:00Z", "2098-12-31T23:00:00Z");
+    assert(last(silent) === "SCORABLE" && /^n\/c {2}window rule: ends before the pilot's expiry: NOT RE-CHECKED/m.test(silent.stdout), silent.stdout);
+  });
+
   await check("REGISTER · void books VOID · SEAL CONDITION FAILED after SEALED only; refuses once a window exists, and a second time", () => {
     const root = temp("probe-void-");
     const reg = newRegister(root);
@@ -530,7 +619,7 @@ async function main(): Promise<void> {
     assert(r.status !== 0 && /exactly one SEALED/.test(r.stderr), "a second void was accepted");
     const dir2 = newCase(root, "case-w");
     assert(sealCase(dir2, reg).status === 0);
-    windowAndStamp(dir2, reg, "2000-01-01T00:00:00Z", "2000-01-01T07:00:00Z", "2000-01-01T01:00:00Z", "2000-01-01T00:30:00Z");
+    windowAndStamp(dir2, reg, "2000-01-01T00:00:00Z", "2000-01-01T07:00:00Z", "2000-01-01T01:00:00Z", "1999-12-31T23:30:00Z");
     r = ts("register.ts", ["void", "--register", reg, "--case-dir", dir2, "--reason", "x", "--ruling", "y", "--write"]);
     assert(r.status !== 0, "an armed case was voided");
   });
@@ -540,7 +629,7 @@ async function main(): Promise<void> {
     const reg = newRegister(root);
     const dir = newCase(root, "case-v");
     assert(sealCase(dir, reg).status === 0);
-    windowAndStamp(dir, reg, "2000-01-01T00:00:00Z", "2000-01-01T07:00:00Z", "2000-01-01T08:00:00Z", "2000-01-01T00:30:00Z");
+    windowAndStamp(dir, reg, "2000-01-01T00:00:00Z", "2000-01-01T07:00:00Z", "2000-01-01T08:00:00Z", "1999-12-31T23:30:00Z");
     chmodSync(dir, 0o700);
     const cap = join(dir, "capture-x");
     mkdirSync(cap);

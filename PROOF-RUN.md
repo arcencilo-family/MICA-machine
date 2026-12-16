@@ -1,51 +1,51 @@
-# PROOF-RUN: MICA machine
+# PROOF-RUN: MICA machine 0.2.0
 
-**Who ran it, on what.**
-- **Who:** the project's build agent (Claude Opus 5.5), **under the reference operator's own account**, on the project's reference box. It ran with no root and no `sudo`.
-- **What:** this repository before this file was added and the release date was set in CITATION.cff. The tested tree is `2248db8a3b6bb925d4d8b97dfd25694ee09971f2`. The published tree is that tree plus this file and the release date in CITATION.cff. A file cannot carry the id of the tree that holds it; read the published tree's id with `git rev-parse HEAD^{tree}`.
-- **When:** 2026-11-15.
-- **How:** each suite was run alone.
-- **The install:** a fresh install was made by the operator from this tree's lockfile, with `npm ci --no-audit --no-fund`. A plain `npm ci` installed the same packages and then did not return from its audit request.
+Run by the project's build agent (Claude Opus 5.5) under the reference operator's own account, without root, each suite alone, in a fresh clone. After that run, the release date in CITATION.cff, the running times in the README and what counts as a win in the demo changed (`tools/demo/break.ts`, its test, `tools/demo/your-attack.ts`, the README and the issue template). The project's audit then ran the full suite on the changed tree, also in a fresh clone. The published tree differs from the audit's only in this file and LIMITS.md.
 
-**The repeat.** The suites were run twice more on the published tree, each time with this file in an earlier wording, the second time also with the release date set in CITATION.cff. Every check gave the same result, by name.
-
-**What this cannot show.**
-- **An outsider's account:** the run used the operator's own account on the reference box. A second account was not available.
-- **Other systems:** other operating systems and other versions were not tried.
-- **Deployment:** deploy and install are not covered, and neither is a connected agent.
+**What to expect:** 143 passed, 2 failed, 1 incomplete. The build agent's run had `MICA_LEDGER_PATH` set to a project file that is not shipped. Without it, check T6 of `tools/dry-well-gauge/gauge.test.ts` cannot run and its file counts as incomplete, as in the audit's run.
 
 ```
-release      : machine tree 2248db8a3b6bb925d4d8b97dfd25694ee09971f2 (this repository, before this file and the release date)
-run          : 2026-11-15, the reference operator's own account, no root, each suite alone
-environment  : Linux, WSL2, kernel 6.6.87.2, Ubuntu 24.04.4 LTS · 3 cores · Node v22.22.0 · npm 10.9.4 · Python 3.12.3
-               · TypeScript 5.9.3, ts-node 10.9.2, @types/node 20.19.43, from a fresh install of the lockfile
-               · sibling ILAS present: yes, a copy whose tree is that of public commit f768236a20f00eb203f6ce1c292f388c7a7a2a7e
-machine      : npm run typecheck        rc 2, 2 errors (tools/gate4/probe-leg-a.ts:33, :37)
+tested tree  : 28fc2b790b868eade2f940015edaaa8328eedc0b
+date         : 2026-12-16
+environment  : WSL2, kernel 6.6.87.2, Ubuntu 24.04 · 3 cores · Node v22.22.0 · npm 10.9.4 · Python 3.12.3
+               TypeScript 5.9.3, ts-node 10.9.2, @types/node 20.19.43, from npm ci --no-audit --no-fund
+typecheck    : npm run typecheck        rc 0
                npm run typecheck:build  rc 0
-               npm run test:mica        111 files named, 111 ran, 107 passed, 4 failed, 0 incomplete, 0 unreachable
-               python3 -B scripts/declare-s120.test.py   9 of 9 passed
-               python3 -B deploy/wm-apply.test.py        8 of 8 passed
-reds         : every red is on the README's expected list; no red off the list.
-               typecheck: 2 errors in tools/gate4/probe-leg-a.ts
-               tools/suite-membership.test.ts            SM-A
-               src/mica/registration.test.ts             EVERY discovered src/**/*.test.ts is registered in test:mica
-               src/probe/evidence-log.test.ts            EV-FIX-H3
-               tools/ticket-preflight/preflight.test.ts  PF-G2, PF-G3e (one-commit repository), PF-G15
-not covered  : deploy, install on another box, a connected agent, a second account, other systems
+suite        : npm run test:mica        146 files named, 146 ran, 144 passed, 2 failed, 0 incomplete, 0 unreachable; 23 minutes
+               with MICA_LEDGER_PATH set
+python       : declare-s120.test.py     rc 0
+               wm-apply.test.py         rc 0
+reds         : src/probe/evidence-log.test.ts            EV-FIX-H3
+               tools/ticket-preflight/preflight.test.ts  PF-G2, PF-G15
+               all on the list in LIMITS.md; none off it
+demo test    : tools/demo/break.test.ts, after the change: 20 tests, 20 passed
+README       : every command run as written; npm run check GREEN
 ```
 
-**Outputs** (kept by the project, not shipped):
+The audit's run:
+
+```
+tested tree  : 29ce6388688b541f8ffe6ff9f26df50693c8a278
+suite        : npm run test:mica        146 files named, 146 ran, 143 passed, 2 failed, 1 incomplete, 0 unreachable; 32 minutes
+               without MICA_LEDGER_PATH
+reds         : EV-FIX-H3, PF-G2, PF-G15, as above
+incomplete   : tools/dry-well-gauge/gauge.test.ts        T6
+```
+
+**Not covered:** an outsider's account, other systems and versions, deployment, a connected agent.
+
+**Outputs** of the build agent's run (kept by the project, not shipped):
 
 | file | bytes | sha256 |
 |---|---|---|
-| env.txt | 420 | 0f0ba400c01e3dc5980218cb9c5fb2ec5c3359e6f0b7bb19730875f7101f5fa1 |
-| m-typecheck.txt | 485 | d14b32b31f8d15cdebaf86aa1d75dbe4aff3005600dd7f307d0c456b3be55576 |
-| m-typecheck-build.txt | 59 | 67544f3b140e304af58f96c633c0c0d6552036afa9913313fb33fa4f66930f53 |
-| m-test-mica.txt | 547909 | dff318e58c328569ed90563522316f2e40f3de6a6b95c97792c6abd5253f5a7f |
-| m-py1.txt | 1053 | eb3671472c74e4ad76ae54e16e59320c140b53beacb50febe3b1050b38cf2d0f |
-| m-py2.txt | 512 | 36fa7dc5bf5117bb87aa9896f55d3685186fae2d8a2060baea4d459f90ad50a1 |
+| env.txt | 195 | beb313dbe0ade8dabec6c11bad9a5861a1fe1a8da3302a8b9f9dbe2896622328 |
+| m-typecheck.txt | 71 | 0277c54e9fe1345a7cec1ed8d238eac74277948f06c6da52bfa81ba61b390e77 |
+| m-typecheck-build.txt | 59 | 849bf3261738ea5279530f20489b8576a43e2e6e003f555081a3ea2cdc14e459 |
+| m-test-mica.txt | 761992 | 7954524c20d40171e4f423a3d730e7d3636dacd7301ff658b0126f1f979a8caa |
+| m-py1.txt | 1053 | 77dfaa2682c0973f0e1a5987bb6168fffeeb6cafccf2455d87b038fc909dd5cf |
+| m-py2.txt | 512 | 308372d73bc8fc9446accaef9788a6d4ed336bdaccc2e10221f93b9f2d61fe11 |
 
-**Commands, as run** (from this repository's root):
+**Commands:**
 
 ```
 npm run typecheck
@@ -54,5 +54,3 @@ npm run test:mica
 python3 -B scripts/declare-s120.test.py
 python3 -B deploy/wm-apply.test.py
 ```
-
-The sibling ILAS copy stood at `../ILAS/ilas-github-copy`.

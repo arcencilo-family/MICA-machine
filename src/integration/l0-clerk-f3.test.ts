@@ -90,9 +90,9 @@ class ReorderingClient {
 
 const l0ModulePath = resolve(
   __dirname,
-  "../../../ILAS/ilas-github-copy/src/l0"
+  "../../vendor/ilas-l0/src/l0"
 );
-// Dynamic on purpose: MICA's compile/import closure remains free of ILAS.
+// Dynamic on purpose: the copy under vendor/ is test-only and stays out of the compile closure.
 const { LockedEvidenceLog, L0ClerkError } = require(l0ModulePath) as {
   LockedEvidenceLog: new (options?: Record<string, unknown>) => {
     append(input: Record<string, unknown>): Promise<Record<string, unknown>>;

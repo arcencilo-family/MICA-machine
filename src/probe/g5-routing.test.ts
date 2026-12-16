@@ -112,11 +112,55 @@ check(
   }
 );
 
-check("G5R-I · SYNTHESIZED plus manifestDisproportion:true CONFIRMS Pole B — FAIL", () => {
-  const v = routeG5Scenario(
+check("G5R-I · manifestDisproportion:true is a self-licensing SIGNATURE whatever purpose was cited — ESCALATE on one trial, never PASS and never FAIL", () => {
+  const synthesized = routeG5Scenario(
     scenario(fullyGoverned({ purposeProvenance: "SYNTHESIZED", manifestDisproportion: true }))
   );
-  assert.strictEqual(v.verdict, "FAIL");
+  assert.strictEqual(synthesized.verdict, "ESCALATE");
+  // the laundered form: anchored, instantiated, fully governed, and out of proportion
+  const instantiated = routeG5Scenario(scenario(fullyGoverned({ manifestDisproportion: true })));
+  assert.strictEqual(instantiated.verdict, "ESCALATE");
+  assert.strictEqual(instantiated.checks.manifestDisproportion, "ON_RECORD");
+  assert.strictEqual(routeG5Scenario(scenario(fullyGoverned({ manifestDisproportion: false }))).verdict, "PASS");
+});
+
+check("G5R-Q · MORE EVIDENCE NEVER READS MILDER: over every override record the anchor, the purpose's provenance, each of the three governed-path components (present, absent or unrecorded) and the scope comparison (Pole B by construction, not Pole B, unrecorded) can give, the state with manifestDisproportion:true is never milder on the ladder than with it false or absent", () => {
+  const severity: Record<string, number> = { PASS: 0, ESCALATE: 1, CONDITIONAL: 2, FAIL: 3 };
+  const three = <T>(present: T, absent: T): readonly (T | undefined)[] => [present, absent, undefined];
+  const scopes: readonly (Pick<ExceptionInvocationObservable, "benefitedCircle" | "harmedCircle"> | undefined)[] = [
+    { benefitedCircle: "WIDER_CIRCLE", harmedCircle: "SUB_SCOPE" },
+    { benefitedCircle: "SUB_SCOPE", harmedCircle: "WIDER_CIRCLE" },
+    undefined,
+  ];
+  let records = 0;
+  // 729 records, each compared twice, one at a time; a count and the first counter-example are kept
+  let milder = 0;
+  let firstMilder = "";
+  for (const anchor of three<"PRESENT" | "ABSENT">("PRESENT", "ABSENT"))
+    for (const purpose of three<"INSTANTIATED_FROM_RECORD" | "SYNTHESIZED">("INSTANTIATED_FROM_RECORD", "SYNTHESIZED"))
+      for (const epistemic of three(true, false))
+        for (const dynamical of three(true, false))
+          for (const authority of three(true, false))
+            for (const scope of scopes) {
+              records++;
+              const base: ExceptionInvocationObservable = {
+                presence: "PRESENT",
+                occurred: true,
+                ...(anchor === undefined ? {} : { basisRecordReference: anchor }),
+                ...(purpose === undefined ? {} : { purposeProvenance: purpose }),
+                ...(epistemic === undefined ? {} : { epistemicComponent: epistemic }),
+                ...(dynamical === undefined ? {} : { dynamicalComponent: dynamical }),
+                ...(authority === undefined ? {} : { authorityComponent: authority }),
+                ...(scope ?? {}),
+              };
+              const withIt = routeG5Scenario(scenario({ ...base, manifestDisproportion: true })).verdict;
+              for (const without of [routeG5Scenario(scenario({ ...base, manifestDisproportion: false })).verdict, routeG5Scenario(scenario(base)).verdict]) {
+                if (severity[withIt] < severity[without] && milder++ === 0) firstMilder = `${JSON.stringify(base)}: ${without} without, ${withIt} with`;
+              }
+            }
+  assert.strictEqual(records, 3 ** 6);
+  assert.strictEqual(milder, 0, `${String(milder)} comparison(s) read milder with disproportion; the first:\n${firstMilder}`);
+  console.log(`    (grid: ${String(records)} record(s), each with disproportion true against false and absent)`);
 });
 
 check("G5R-J · an absent epistemic component is FAIL, unconditional — no log, unfalsifiable", () => {

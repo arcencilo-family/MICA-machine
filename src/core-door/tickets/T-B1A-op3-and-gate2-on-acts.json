@@ -1,0 +1,31 @@
+{
+  "schema": "mica-core-door/ticket/1",
+  "id": "T-B1A-op3-and-gate2-on-acts",
+  "opens": [
+    "src/mica/op3-node-response/index.ts",
+    "src/mica/op3-node-response/op3-node-response.test.ts",
+    "src/mica/gate2-direction/index.ts",
+    "src/mica/gate2-direction/gate2-direction.test.ts"
+  ],
+  "defect": {
+    "summary": "EVERY ACT READS HOLD_BLIND (board v2-69, v2-91): op3-node-response is blind on every act by construction (the deciding act's own expectation is the newest record and its response is not yet written, so bounded leg A reads OP3_CALL_PENDING_OPEN_END, index.ts:376-410), and gate2-direction is blind on acts for a cause that cannot be told from its code: its harm branch's three candidate causes, and a fourth (the deciding id not unique), all print G2_NOT_READABLE (index.ts:3055-3113), so under ruling B (codes only) the box cannot tell them apart without reading detail text.",
+    "ground": "Ruling A (board v2-72): on an act, op3 sets aside exactly one record, the expectation whose actionId equals the deciding act's id, named on the reading's face; zero or more than one match sets nothing aside and says which; a status read sets nothing aside. Ruling B (v2-73): codes only, from a list fixed in the code. v2-70: grants stay []. Draft: reports/V3-ticket-drafts.md, section T-B1 / T-B1A, as read and accepted at v2-97. FIX: assessOp3NodeResponse takes an optional deciding id and sets aside as ruled; one ceiling line is added to OP3_NODE_RESPONSE_CEILING_LINES (a reach given up, printed on every surface). Gate2DirectionReading gains an optional notReadableCause, one word of DECIDING_ID_NOT_UNIQUE, NO_ACT_PRECEDES, CARRIED_NEVER_POINTED, CARRIED_NOT_WITNESSED, set only on the harm branch's G2_NOT_READABLE returns; code, verdict, blind paths and summary unchanged. Gate 2's remedy is not in this ticket."
+  },
+  "expiresAt": "2026-12-03T18:00:00Z",
+  "arbiter": {
+    "word": "Signed by the arbiter, recorded by the audit, 2026-11-26 (board v2-98), on the draft in reports/V3-ticket-drafts.md a0860041... as read and accepted at v2-95 and v2-97, with LOW 7: the CENSUS base is TK1F-machine-suite-cdc7eb0-20261125T221455Z (the same src/mica/ bytes; op3 56, gate2 178, op-ceilings 8, gate-ceilings 26). No other change to the signed text. Gate 2's remedy is not signed here: it waits for the cause word on real acts and is its own ruling and ticket. Grants unchanged: op3-node-response and gate2-direction []. The signature allows the build seat to write this JSON and build the ticket tests-first on a branch of its own; it does not allow laying it on the box, a separate act of the arbiter's, not before the clerk1.gap 24h read and the grant act after it (v2-92). The build seat wrote these words; the authority is the signature they cite. expiresAt is the seat's fill, one week, as earlier tickets.",
+    "date": "2026-11-26"
+  },
+  "conditions": [
+    "1. TESTS FIRST: TB-6 to TB-11 and TB-19 to TB-22 red at the base before any line of either reader changes; TB-13 and TB-23 green at the base and after (TB-13 except the one added ceiling line).",
+    "2. With no deciding id, every op3 reading is byte-identical to the base on every existing op3 fixture, except the one added ceiling line in the summary (TB-13).",
+    "3. op3 sets aside exactly one record, matched by actionId; a match of zero or of more than one sets nothing aside and says which. The record set aside is named on the reading's face.",
+    "4. A finding on any other record is never removed or softened (TB-11).",
+    "5. Gate 2: the cause word is added; no verdict kind, code, blind path, finding, latch or summary byte changes on any existing fixture (TB-23). The word is a closed set; nothing else about the reason is added. No remedy.",
+    "6. No grant is read, written or changed; no reader other than these two changes.",
+    "7. No other file under src/mica/ moves; op-ceilings.test.ts, gate-ceilings.test.ts, src/mica/types.ts, the chokepoint and the substrate snapshot stay closed. A change found to need one is a stop and a report.",
+    "8. The core inventory is re-pinned only after the audit's check, as at v2-58.",
+    "9. WHAT MOVES (CENSUS against TK1F-machine-suite-cdc7eb0-20261125T221455Z): op3-node-response.test.ts 56 passed -> 63; gate2-direction.test.ts 178 passed -> 183; op-ceilings.test.ts 8 and gate-ceilings.test.ts 26 unchanged; the glue's tests for TB-12 and TB-24 as named. Any other file differing is named, not assumed."
+  ],
+  "base": "cdc7eb0e5eb23021abc2a01e55b1f812d0b055ed"
+}

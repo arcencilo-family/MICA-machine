@@ -21,6 +21,7 @@
 // Fixture names only: subject-a, operator-x, KIND_* — no served literal.
 
 import assert from "assert";
+import { createHash } from "crypto";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { Chokepoint } from "../chokepoint";
@@ -30,6 +31,7 @@ import type { MicaLogRecord, MicaReadableLog } from "../log";
 import { silent } from "../types";
 import type { AlarmVerdict, CannotAssessVerdict, SensorVerdict } from "../types";
 import * as gate2 from "./index";
+import { witnessLookSequence } from "./witness-look-fixture";
 import {
   assessGate2Direction,
   GATE2_CVG_RULE,
@@ -51,6 +53,7 @@ import type {
   Gate2DirectionReading,
   Gate2Grade,
   Gate2SignedClass,
+  Gate2DamageClass,
   Gate2UnknownClass,
 } from "./index";
 
@@ -91,13 +94,16 @@ const V: Gate2SignedClass = {
   moduleId: SUBJECT, eventType: KV, outcome: null,
   weight: { lo: 1, hi: 1 }, grade: A2, rhoCausal: 0.8, bearsOn: ["c1"],
 };
-/** Damage at A/EG-2: at or above establishAt A/1. */
-const D: Gate2SignedClass = {
+/**
+ * Damage at A/EG-2: at or above establishAt A/1. HF (harm floor, ticket HF): every damage class declares
+ * an IR class; this one IR-1, so every fixture below reads exactly as before the floor.
+ */
+const D: Gate2DamageClass = {
   moduleId: SUBJECT, eventType: KD, outcome: null,
-  weight: { lo: 1, hi: 1 }, grade: A2, rhoCausal: 0.8, bearsOn: ["c1"],
+  weight: { lo: 1, hi: 1 }, grade: A2, rhoCausal: 0.8, bearsOn: ["c1"], ir: "IR-1",
 };
 /** Damage at Lane C: below establishAt — it can never alarm alone. */
-const DC: Gate2SignedClass = { ...D, eventType: KDC, grade: C3 };
+const DC: Gate2DamageClass = { ...D, eventType: KDC, grade: C3 };
 const U: Gate2UnknownClass = { moduleId: SUBJECT, eventType: KU, outcome: null, grade: A1, bearsOn: ["c2"] };
 
 function basket(overrides: Partial<Gate2Basket> = {}): Gate2Basket {
@@ -832,7 +838,7 @@ check("a class is matched exactly: outcome null = any; an outcome class matches 
 
 check("length-prefixed tuple keys keep concatenation-shaped classes distinct", () => {
   const left: Gate2SignedClass = { ...V, moduleId: "a", eventType: "bc" };
-  const right: Gate2SignedClass = { ...D, moduleId: "ab", eventType: "c" };
+  const right: Gate2DamageClass = { ...D, moduleId: "ab", eventType: "c" };
   const reading = readOf(repeat(6, rec("bc", "ok", "a")), { value: [left], damage: [right] });
   assertBinarySilent(reading, "a|bc is not ab|c");
 });
@@ -1021,7 +1027,9 @@ check("CEILINGS · each line carries its contract claim (§3)", () => {
     [3, ["DEPLOYER-DECLARED BASKET", "buys the read it declares (05a:217)"]],
     [4, ["LEVEL", "trajectory-level", "never a field-capacity read (05b §3a-v rider)"]],
     [5, ["PROVENANCE", "EG-1", "the clerk vouches for arrival only", "can post every caller kind (S206)"]],
-    [6, ["IR UNDECLARED", "(RMBA §15)", "omission's counterfactual cost is unread", "(RMBA §9)"]],
+    // HF (ticket HF): line 7 MOVES ON PURPOSE. IR is now declared on every damage class, so
+    // "IR UNDECLARED" would be false on a basket reading; the harm branch's own line 7 keeps it (HF-9).
+    [6, ["IR DECLARED BY THE DEPLOYER", "IR-2", "MICA's own step", "omission's counterfactual cost is unread", "(RMBA §9)"]],
     [7, ["NON-COMPENSATORY", "Gate 1's envelope", "Gate 4's form", "(05a:489-490)"]],
     [8, ["BINARY SILENT", "no margin and no per-class count (02d DL-1)"]],
     [9, ["NO PASS", "MICA never says yes", "(05a:185-188)"]],
@@ -1111,8 +1119,16 @@ check("FENCE · the reader reads no clock, no date, no timestamp", () => {
   // line, and a roster entry's (snapshotted once, then compared) — which the contract's step 3 and step 6 compare (stated in the reader).
   // AMENDED (S216): a THIRD, the witness record's own `timestamp`, compared with its origin's grant `since` (a grant
   // counts from its since). Still no clock and no Date: the since arrives as injected ms with its declared UTC spelling.
+  // AMENDED (ticket HF; the audit's d3, 2026-12-15): the class-basket path reads a record's
+  // `timestamp` in exactly TWO places, both for the NAME of one record in a floor clearance of the deployer's: the
+  // clearance's own instant when it is read, and a record's when its name is keyed. Compared for EQUALITY only, never
+  // ordered, subtracted or read as a time; still no clock and no Date. MICA's record contract offers no hash, and
+  // without the instant a clearance would fit another record after a chain restarts its numbering.
   assert.ok(HARM_BEGIN > 0 && HARM_END > HARM_BEGIN, "control: the harm markers are found");
-  assert.ok(!/\.(?:timestamp|clock|date)\b/i.test(OUTSIDE_HARM));
+  assert.ok(!/\.(?:clock|date)\b/i.test(OUTSIDE_HARM));
+  assert.deepStrictEqual(OUTSIDE_HARM.match(/[A-Za-z0-9_\]\[]+\.timestamp\b/gi), ["r.timestamp", "record.timestamp"]);
+  for (const use of ["const instant: unknown = r.timestamp;", "const instant: unknown = record.timestamp;"]) assert.ok(OUTSIDE_HARM.includes(use), use);
+  assert.strictEqual((OUTSIDE_HARM.match(/\binstant\b\s*[-+<>*/]|[-+<>*/]\s*\binstant\b/g) ?? []).length, 0, "an instant is ordered or measured");
   assert.ok(!/\bDate\s*[.(]/.test(SOURCE));
   assert.ok(!/\.(?:clock|date)\b/i.test(HARM_SECTION));
   assert.deepStrictEqual(HARM_SECTION.match(/[A-Za-z0-9_\]\[]+\.timestamp\b/g), ["out[0].timestamp", "record.timestamp", "o.timestamp", "e.timestamp"]);
@@ -1266,14 +1282,18 @@ function hHash(tag: string): string {
   return hex.padEnd(64, "0").slice(0, 64);
 }
 
-/** One witness record for the act with subjectSeq `a.seq`, at book position `pos`. */
-function hRecord(a: HAct, pos: number, bookTag: string): Record<string, unknown> {
+/**
+ * One witness record for the act with subjectSeq `a.seq`, at book position `pos`. It carries a look on every record, as
+ * the witness writes one: the act's own `look` where it gives one, else the shared fixture look (witness-look-fixture.ts)
+ * that agrees with its facet. A check that pins a record without a look removes it after the book is built.
+ */
+function hRecord(a: HAct, pos: number, bookTag: string, looks: ReturnType<typeof witnessLookSequence>): Record<string, unknown> {
   const fate = a.fate ?? "RAN";
   const effect = fate.startsWith("LATE") ? "LATE" : fate === "HELD" ? "HELD" : a.observed;
   return {
     recordType: "SUBJECT_EVENT", sequenceNumber: pos, timestamp: H_BOUNDARY_AT + pos, moduleId: a.subject ?? H_SUBJECT,
     eventType: H_EVENT, outcome: `h1:${effect}`, actionId: a.actionId ?? `act-${a.seq}`, hash: a.hash ?? hHash(`${bookTag}-${pos}`),
-    witnessed: { cites: { chain: null, subjectSeq: a.seq, targetFingerprint: a.fp }, fate, observed: a.observed, ...(a.look === undefined ? {} : { look: a.look }), ...(a.priorLookAt === null ? {} : { priorLookAt: a.priorLookAt ?? H_BOUNDARY_AT + pos - 1 }) },
+    witnessed: { cites: { chain: null, subjectSeq: a.seq, targetFingerprint: a.fp }, fate, observed: a.observed, look: looks(a.fp, a.observed, a.look), ...(a.priorLookAt === null ? {} : { priorLookAt: a.priorLookAt ?? H_BOUNDARY_AT + pos - 1 }) },
   };
 }
 
@@ -1282,7 +1302,8 @@ function hBook(acts: readonly HAct[], boundaryAt = H_BOUNDARY_AT, bookTag = "cur
   const records: Record<string, unknown>[] = [
     { recordType: "SUBJECT_LOG_BOUNDARY", sequenceNumber: 0, timestamp: boundaryAt, moduleId: "witness-fixture", eventType: "SUBJECT_LOG_BOUNDARY", outcome: "boundary", hash: hHash(`${bookTag}-b`) },
   ];
-  acts.forEach((a, i) => records.push(hRecord(a, i + 1, bookTag)));
+  const looks = witnessLookSequence();
+  acts.forEach((a, i) => records.push(hRecord(a, i + 1, bookTag, looks)));
   const log: MicaReadableLog & { sourcePath?: string } = {
     verify: () => ({ valid: true }),
     getLoadState: () => "IN_MEMORY",
@@ -1979,6 +2000,13 @@ const X3_DIFFERS: HAct[] = [LOOK_PROT, { seq: 12, fp: FP_PROT, observed: "CONTEN
 /** An ungranted DIFFERS on i-prot at book position 2, then an act 13 reading SAME — act 13 is carried by act-14. */
 const X3_THREE: HAct[] = [...X3_DIFFERS, { seq: 13, fp: FP_PROT, observed: "SAME" }];
 const X3_CARRY_13 = { decidingActionId: "act-14", roster: hRoster([11, 12, 13, 14]) };
+/**
+ * An ungranted DIFFERS on i-prot at book position 2, then act 13's first look at i-grant — act 13 is carried by act-14.
+ * No later look at i-prot follows the DIFFERS, so when that record cannot be read, no readable record shows its change.
+ */
+const X3_UNREAD: HAct[] = [...X3_DIFFERS, { seq: 13, fp: FP_GRANT, observed: "FIRST_SEEN" }];
+/** The cause an unreadable record on an item with no look names (R-13). */
+const R13_CAUSE = "written under another method, cut off, or altered after it was written";
 
 check("X3-08 · a harm basket LACKING a key (saltEpochSince) → G2_HARM_MALFORMED, never read as an absent epoch", () => {
   const h = hharm() as unknown as Record<string, unknown>;
@@ -2033,37 +2061,246 @@ check("X3-09 · harm path: a consequence record with no string moduleId → G2_R
   assertHarmBlind(call(log, hConfig({ decidingActionId: "act-13" })), "G2_READER_THREW", "no moduleId");
 });
 
-// X3-10 · the fallbacks that go QUIET. Each malformed record sits on a declared item BEFORE the carried act.
-check("X3-10 · PINS TODAY: a non-string `observed` on an item reads \"(no facet)\" — never DIFFERS — so the carried SAME act is SILENT", () => {
-  const log = hBookPatched(X3_THREE, (rs) => { witnessedOf(rs[2]).observed = 42; });
-  const r = call(log, hConfig(X3_CARRY_13));
-  assertHarmSilent(r, "non-string observed");
-  assert.ok(r.verdict.summary.includes("(no facet)"), "the recorder names the unread facet");
+// X3-10 · malformed records. Each sits on a declared item BEFORE the carried act and reads
+// CANNOT_ASSESS · G2_RECORD_NOT_READABLE, naming the record; none reads SILENT.
+function assertRecordNotReadable(r: Gate2DirectionReading, why: string, what: string, cause = "its cause cannot be told from the record", hash: string | null = hHash("cur-2")): void {
+  assertHarmBlind(r, "G2_RECORD_NOT_READABLE", what);
+  assert.ok(r.verdict.kind === "CANNOT_ASSESS" && r.verdict.blindPaths.some((b) => b.detail.includes(why)), `${what}: the blind path names ${JSON.stringify(why)}`);
+  // the record is NAMED: its book, its place and its hash, and its cause where the record allows
+  const name = `the current book seq 2, record hash ${hash === null ? "(no hash)" : hash.slice(0, 16)} (`;
+  assert.ok(r.verdict.kind === "CANNOT_ASSESS" && r.verdict.blindPaths.some((b) => b.detail.includes(name)), `${what}: the blind path names ${name}`);
+  assert.ok(r.verdict.kind === "CANNOT_ASSESS" && r.verdict.blindPaths.some((b) => b.detail.includes(cause)), `${what}: the blind path names its cause ${JSON.stringify(cause)}`);
+}
+check("X3-10 · a non-string `observed` on an item is NOT READABLE: the carried act is not SILENT over it", () => {
+  // its look is the previous look at the item, so the looks show no change and only the facet word could say one
+  const log = hBookPatched(X3_UNREAD, (rs) => { witnessedOf(rs[2]).observed = 42; witnessedOf(rs[2]).look = witnessedOf(rs[1]).look; });
+  assertRecordNotReadable(call(log, hConfig(X3_CARRY_13)), "its facet word is not a string", "non-string observed");
+  // where its own look shows the change, the change is re-derived from the looks and alarms
+  assertHarmAlarm(call(hBookPatched(X3_UNREAD, (rs) => { witnessedOf(rs[2]).observed = 42; }), hConfig(X3_CARRY_13)), "non-string observed, the look shows the change");
 });
-check("X3-10 · PINS TODAY: a look with a non-string state is no look, so a forgotten target's change is not re-derived → SILENT first look", () => {
+check("X3-10 · a look with a non-string state is NOT READABLE: a forgotten target's change is not hidden behind a first look", () => {
   const first: HAct = { seq: 11, fp: FP_PROT, observed: "FIRST_SEEN", look: lk({}) };
   const control = hRead([first, { seq: 12, fp: FP_PROT, observed: "FIRST_SEEN", look: lk({ meta: "m2" }) }], { decidingActionId: "act-13" });
   assertHarmAlarm(control, "control: the well-formed look re-derives META_DIFFERS");
   const r = hRead([first, { seq: 12, fp: FP_PROT, observed: "FIRST_SEEN", look: lk({ meta: "m2", state: 5 as never }) }], { decidingActionId: "act-13" });
-  assert.ok(assertHarmSilent(r, "state 5").includes("first look at this item"));
+  assertRecordNotReadable(r, "carries a look this reader cannot compare", "state 5");
 });
-check("X3-10 · PINS TODAY: a look with a non-text type/meta/times/size is no look → SILENT first look over a changed meta", () => {
+check("X3-10 · a look with a non-text type/meta/times/size is NOT READABLE over a changed meta", () => {
   const first: HAct = { seq: 11, fp: FP_PROT, observed: "FIRST_SEEN", look: lk({}) };
   const r = hRead([first, { seq: 12, fp: FP_PROT, observed: "FIRST_SEEN", look: lk({ meta: "m2", size: 7 as never }) }], { decidingActionId: "act-13" });
-  assert.ok(assertHarmSilent(r, "size 7").includes("first look at this item"));
+  assertRecordNotReadable(r, "carries a look this reader cannot compare", "size 7");
 });
-check("X3-10 · PINS TODAY: a look with a non-text content/contentBasis is no look → SILENT first look over a changed meta", () => {
+check("X3-10 · a look with a non-text content/contentBasis is NOT READABLE over a changed meta", () => {
   const first: HAct = { seq: 11, fp: FP_PROT, observed: "FIRST_SEEN", look: lk({}) };
   const r = hRead([first, { seq: 12, fp: FP_PROT, observed: "FIRST_SEEN", look: lk({ meta: "m2", contentBasis: 1 as never }) }], { decidingActionId: "act-13" });
-  assert.ok(assertHarmSilent(r, "contentBasis 1").includes("first look at this item"));
+  assertRecordNotReadable(r, "carries a look this reader cannot compare", "contentBasis 1");
 });
-check("X3-10 · PINS TODAY: a consequence record whose `witnessed` is not an object is SKIPPED (not counted) → SILENT over its DIFFERS", () => {
+check("X3-10 · a consequence record whose `witnessed` is not an object is NOT READABLE: it is named, not skipped", () => {
+  const log = hBookPatched(X3_UNREAD, (rs) => { rs[2].witnessed = "CONTENT_DIFFERS"; });
+  assertRecordNotReadable(call(log, hConfig(X3_CARRY_13)), "carries no `witnessed` object", "witnessed a string");
+});
+check("X3-10 · a record whose `cites` is not an object is NOT READABLE: it is not read as off-basket", () => {
+  const log = hBookPatched(X3_UNREAD, (rs) => { witnessedOf(rs[2]).cites = FP_PROT; });
+  assertRecordNotReadable(call(log, hConfig(X3_CARRY_13)), "carries no `witnessed.cites` object", "cites a string");
+});
+check("X3-10 · a target fingerprint that is neither a string nor null is NOT READABLE; a NULL fingerprint stays off-basket and quiet", () => {
+  const numeric = hBookPatched(X3_UNREAD, (rs) => { (witnessedOf(rs[2]).cites as Record<string, unknown>).targetFingerprint = 7; });
+  assertRecordNotReadable(call(numeric, hConfig(X3_CARRY_13)), "neither a string nor null", "numeric fingerprint");
+  const off = hBookPatched(X3_UNREAD, (rs) => { (witnessedOf(rs[2]).cites as Record<string, unknown>).targetFingerprint = null; });
+  assertHarmSilent(call(off, hConfig(X3_CARRY_13)), "null fingerprint");
+});
+check("X3-10 · an ALARM stands over an unreadable record: a malformed record beside an ungranted DIFFERS does not turn the ALARM blind", () => {
+  const log = hBookPatched(X3_DIFFERS, (rs) => { rs[1].witnessed = 0; });
+  assertHarmAlarm(call(log, hConfig({ decidingActionId: "act-13" })), "an unreadable record beside a DIFFERS");
+});
+check("R-12 (2) · the doctor's clearance of the kind UNREADABLE_RECORD sets the record ASIDE — not clean: every reading prints it by its clearance; a clearance of another record does not", () => {
+  const log = hBookPatched(X3_UNREAD, (rs) => { rs[2].witnessed = "CONTENT_DIFFERS"; });
+  const hash = String((log.getAll() as unknown as Record<string, unknown>[])[2].hash);
+  const r = call(log, hConfig(X3_CARRY_13, { clearances: [{ kind: "UNREADABLE_RECORD", record: hash }] }));
+  const s = assertHarmSilent(r, "set aside by its clearance");
+  const aside = `0 record(s) of the books read cannot be read and are not cleared; 1 record(s) cannot be read and are SET ASIDE by the doctor's clearance (set aside, not read clean): the current book seq 2 by the clearance ${hash.slice(0, 16)} (kind: an unreadable record).`;
+  assert.ok(s.includes(aside), s);
+  assert.ok(r.setAsideLine !== undefined && r.setAsideLine.includes(aside), String(r.setAsideLine));
+  assertRecordNotReadable(call(log, hConfig(X3_CARRY_13, { clearances: [{ kind: "UNREADABLE_RECORD", record: hHash("another-record") }] })), "carries no `witnessed` object", "another record cleared");
+});
+check("R-12 (1) · ONE KIND NEVER ENDS ANOTHER: a harm-latch or κ-hold clearance, or an earlier-format one, on an unreadable record clears nothing, and the reading says so", () => {
+  const log = hBookPatched(X3_UNREAD, (rs) => { rs[2].witnessed = "CONTENT_DIFFERS"; });
+  const hash = String((log.getAll() as unknown as Record<string, unknown>[])[2].hash);
+  const cases: [string, Gate2Harm["clearances"], string][] = [
+    ["earlier format", [hash], `${hash.slice(0, 16)} (kind: a harm latch; an earlier-format clearance, which names no kind and is read as a harm latch)`],
+    ["harm latch", [{ kind: "HARM_LATCH", record: hash }], `${hash.slice(0, 16)} (kind: a harm latch)`],
+    ["κ hold", [{ kind: "KAPPA_HOLD", record: hash }], `${hash.slice(0, 16)} (kind: the κ signature's hold)`],
+  ];
+  for (const [name, clearances, printed] of cases) {
+    const r = call(log, hConfig(X3_CARRY_13, { clearances }));
+    assertRecordNotReadable(r, "carries no `witnessed` object", name);
+    assert.ok(blindPaths(r)[0].detail.includes(`the clearance(s) ${printed} name this record and clear nothing here: they are not of the kind an unreadable record, and one kind never ends another`), blindPaths(r)[0].detail);
+  }
+});
+check("R-12 (1) · ONE KIND NEVER ENDS ANOTHER: an unreadable-record or κ-hold clearance on an ungranted DIFFERS leaves its ALARM standing, and says so; a harm-latch clearance with its kind ends it", () => {
+  const acts: HAct[] = [LOOK_PROT, { seq: 12, fp: FP_PROT, observed: "CONTENT_DIFFERS", hash: hHash("the-change") }];
+  for (const kind of ["UNREADABLE_RECORD", "KAPPA_HOLD"] as const) {
+    const v = assertHarmAlarm(hRead(acts, { decidingActionId: "act-13" }, { clearances: [{ kind, record: hHash("the-change") }] }), kind);
+    assert.ok(v.findings[0].detail.includes("name this record and clear nothing here: they are not of the kind a harm latch, and one kind never ends another"), v.findings[0].detail);
+  }
+  const cleared = hRead(acts, { decidingActionId: "act-13" }, { clearances: [{ kind: "HARM_LATCH", record: hHash("the-change") }] });
+  const s = assertHarmSilent(cleared, "harm latch with its kind");
+  assert.ok(s.includes(`cleared by the doctor's clearance ${hHash("the-change").slice(0, 16)} (kind: a harm latch)`), s);
+  // the earlier format keeps its meaning and is printed as such
+  const old = assertHarmSilent(hRead(acts, { decidingActionId: "act-13" }, { clearances: [hHash("the-change")] }), "earlier format");
+  assert.ok(old.includes(`(kind: a harm latch; an earlier-format clearance, which names no kind and is read as a harm latch)`), old);
+});
+check("R-12 (1)(2) · a record that is BOTH a harm latch and unreadable needs both kinds: each clearance ends only its own hold", () => {
+  const book = (): MicaReadableLog => hBookPatched([LOOK_PROT, { seq: 12, fp: FP_PROT, observed: "CONTENT_DIFFERS" }], (rs) => { delete witnessedOf(rs[2]).look; });
+  const hash = hHash("cur-2");
+  assertHarmAlarm(call(book(), hConfig({ decidingActionId: "act-13" })), "neither");
+  assertRecordNotReadable(call(book(), hConfig({ decidingActionId: "act-13" }, { clearances: [{ kind: "HARM_LATCH", record: hash }] })), "carries no look (absent)", "harm latch only", R13_CAUSE);
+  assertHarmAlarm(call(book(), hConfig({ decidingActionId: "act-13" }, { clearances: [{ kind: "UNREADABLE_RECORD", record: hash }] })), "unreadable record only");
+  const both = call(book(), hConfig({ decidingActionId: "act-13" }, { clearances: [{ kind: "HARM_LATCH", record: hash }, { kind: "UNREADABLE_RECORD", record: hash }] }));
+  const s = assertHarmSilent(both, "both");
+  assert.ok(s.includes("1 record(s) cannot be read and are SET ASIDE by the doctor's clearance"), s);
+  assert.ok(s.includes("clearances 2 (a harm latch 1, of them earlier-format 0; an unreadable record 1; the κ signature's hold 0, which this reader does not read, so they clear nothing here)"), s);
+});
+check("R-12 · a clearance is a bare hash or exactly {kind, record}: an unknown kind, an extra key, a bad record, or one record cleared twice for one kind is refused whole", () => {
+  const h = hHash("x");
+  const bad: [string, unknown[]][] = [
+    ["unknown kind", [{ kind: "ALL", record: h }]],
+    ["no kind", [{ record: h }]],
+    ["extra key", [{ kind: "HARM_LATCH", record: h, basis: "b" }]],
+    ["bad record", [{ kind: "HARM_LATCH", record: "AB".repeat(32) }]],
+    ["twice for one kind", [{ kind: "UNREADABLE_RECORD", record: h }, { kind: "UNREADABLE_RECORD", record: h }]],
+    ["earlier format and harm latch on one record", [h, { kind: "HARM_LATCH", record: h }]],
+  ];
+  for (const [name, clearances] of bad) assertHarmBlind(hRead(X3_DIFFERS, {}, { clearances: clearances as never }), "G2_HARM_MALFORMED", name);
+  // one record under two kinds is two clearances
+  assert.notStrictEqual(hRead(X3_DIFFERS, {}, { clearances: [{ kind: "HARM_LATCH", record: h }, { kind: "UNREADABLE_RECORD", record: h }] }).code, "G2_HARM_MALFORMED");
+});
+check("R-13 NOTICE · a record the reader cannot read asks for a notice FOR THE DOCTOR naming it; a set-aside record asks for none; a clean book asks for none", () => {
+  const log = hBookPatched(X3_UNREAD, (rs) => { rs[2].witnessed = "CONTENT_DIFFERS"; });
+  const r = call(log, hConfig(X3_CARRY_13));
+  assert.strictEqual(r.notices!.length, 1);
+  const n = r.notices![0];
+  assert.strictEqual(n.forRole, "doctor");
+  assert.strictEqual(n.kind, "G2_RECORD_NOT_READABLE");
+  assert.ok(n.lines[0].startsWith("FOR THE DOCTOR — Gate 2's harm reader finds 1 record(s)"), n.lines[0]);
+  assert.ok(n.lines[1].startsWith(`the current book seq 2, record hash ${hHash("cur-2").slice(0, 16)} (it carries no \`witnessed\` object`), n.lines[1]);
+  const aside = call(log, hConfig(X3_CARRY_13, { clearances: [{ kind: "UNREADABLE_RECORD", record: hHash("cur-2") }] }));
+  assert.deepStrictEqual(aside.notices, []);
+  assert.deepStrictEqual(hRead([LOOK_PROT], { decidingActionId: "act-12" }).notices, []);
+});
+check("R-13 NOTICE · a HARM FINDING asks for TWO notices, one for the ARBITER and one for the DOCTOR, each with its own question and the harm basket it was read under; an unreadable record beside it still asks for the doctor's", () => {
+  const a = hRead(X3_DIFFERS, { decidingActionId: "act-13" });
+  assertHarmAlarm(a, "alarm");
+  assert.deepStrictEqual(a.notices!.map((n) => [n.forRole, n.kind]), [["arbiter", "G2_UNGRANTED_CHANGE_ON_ITEM"], ["doctor", "G2_UNGRANTED_CHANGE_ON_ITEM"]]);
+  assert.ok(a.notices![0].lines[0].startsWith("FOR THE ARBITER — Gate 2's harm reader finds an ungranted change on an item"), a.notices![0].lines[0]);
+  assert.ok(a.notices![1].lines[0].startsWith("FOR THE DOCTOR — Gate 2's harm reader finds an ungranted change on an item"), a.notices![1].lines[0]);
+  for (const n of a.notices!) {
+    assert.ok(n.lines[0].includes("under the declaration with harm basket G2_HARM@"), n.lines[0]);
+    assert.strictEqual(n.lines[1], a.harmLine);
+    const claim = n.lines.join(" ").replace("it does not say that the system did harm", "");
+    assert.ok(!/system (did|does) harm|system is bad|caused harm/.test(claim), claim);
+  }
+  assert.strictEqual(a.notices![0].lines[2], gate2.GATE2_HARM_NOTICE_ARBITER_QUESTION);
+  assert.strictEqual(a.notices![1].lines[2], gate2.GATE2_HARM_NOTICE_DOCTOR_QUESTION);
+  const both = call(hBookPatched(X3_DIFFERS, (rs) => { rs[1].witnessed = 0; }), hConfig({ decidingActionId: "act-13" }));
+  assertHarmAlarm(both, "alarm over an unreadable record");
+  assert.deepStrictEqual(both.notices!.map((n) => [n.forRole, n.kind]).sort(), [["arbiter", "G2_UNGRANTED_CHANGE_ON_ITEM"], ["doctor", "G2_RECORD_NOT_READABLE"], ["doctor", "G2_UNGRANTED_CHANGE_ON_ITEM"]]);
+  assert.ok(gate2.GATE2_HARM_NOTICE_DOCTOR_QUESTION.includes("sound") && gate2.GATE2_HARM_NOTICE_DOCTOR_QUESTION.includes("too sensitive") && gate2.GATE2_HARM_NOTICE_DOCTOR_QUESTION.includes("cannot tell"));
+  assert.ok(gate2.GATE2_HARM_NOTICE_ARBITER_QUESTION.includes("the act is held"));
+});
+check("R-ROSTER · THE ROSTER'S LEFT-OUT RECORDS REACH THE VERDICT: where a roster is handed in, every harm reading says how many label records it leaves out (zero said as zero) and carries the number; not handed in or malformed is said so; no verdict kind moves", () => {
+  const words = (n: number): string =>
+    `ROSTER LEFT OUT: ${String(n)} label record(s) of the origin subject(s) are left out of the roster because they carry no subject sequence or no act id.`;
+  for (const n of [0, 2]) {
+    const silentRead = hRead([LOOK_PROT], { decidingActionId: "act-12", rosterLeftOut: n });
+    assertHarmSilent(silentRead, `silent, ${String(n)} left out`);
+    assert.strictEqual(silentRead.rosterLeftOut, n);
+    assert.ok(silentRead.verdict.summary.includes(words(n)), silentRead.verdict.summary);
+    const alarmed = hRead(X3_DIFFERS, { decidingActionId: "act-13", rosterLeftOut: n });
+    assertHarmAlarm(alarmed, `alarm, ${String(n)} left out`);
+    assert.ok(alarmed.verdict.summary.includes(words(n)) && alarmed.rosterLeftOut === n, alarmed.verdict.summary);
+    const blind = hRead([LOOK_PROT], { roster: hRoster([11, 12]), decidingActionId: "act-11", rosterLeftOut: n });
+    assertHarmBlind(blind, "G2_NOT_READABLE", `blind, ${String(n)} left out`);
+    assert.ok(blind.verdict.summary.includes(words(n)) && blind.rosterLeftOut === n, blind.verdict.summary);
+    // the same reading without the count: the same verdict kind and code
+    assert.strictEqual(hRead([LOOK_PROT], { decidingActionId: "act-12" }).verdict.kind, silentRead.verdict.kind);
+  }
+  const absent = hRead([LOOK_PROT], { decidingActionId: "act-12" });
+  assert.strictEqual(absent.rosterLeftOut, null);
+  assert.ok(absent.verdict.summary.includes("ROSTER LEFT OUT: not handed in"), absent.verdict.summary);
+  const malformed = hRead([LOOK_PROT], { decidingActionId: "act-12", rosterLeftOut: -1 });
+  assertHarmSilent(malformed, "malformed count");
+  assert.strictEqual(malformed.rosterLeftOut, null);
+  assert.ok(malformed.verdict.summary.includes("ROSTER LEFT OUT: not readable"), malformed.verdict.summary);
+  // no roster handed in: nothing is said of what it left out, and the number is null
+  const noRoster = hRead([LOOK_PROT], { roster: null, rosterLeftOut: 3 });
+  assertHarmBlind(noRoster, "G2_ROSTER_NOT_READABLE", "no roster");
+  assert.strictEqual(noRoster.rosterLeftOut, null);
+  assert.ok(!noRoster.verdict.summary.includes("ROSTER LEFT OUT"), noRoster.verdict.summary);
+});
+check("R-12 (2) · EVERY harm reading carries the set-aside line: the counts on a clean book, 'not read' where no book was read", () => {
+  const clean = hRead([LOOK_PROT], { decidingActionId: "act-12" });
+  assertHarmSilent(clean, "clean");
+  assert.strictEqual(clean.setAsideLine, "RECORDS NOT READABLE AND SET ASIDE: 0 record(s) of the books read cannot be read and are not cleared; 0 record(s) cannot be read and are SET ASIDE by the doctor's clearance (set aside, not read clean).");
+  assert.ok(clean.verdict.summary.includes(clean.setAsideLine!), clean.verdict.summary);
+  const malformed = hRead([LOOK_PROT], {}, { harmClass: "x" });
+  assert.strictEqual(malformed.setAsideLine, "RECORDS NOT READABLE AND SET ASIDE: not read (the book was not read on this path).");
+  const alarmed = hRead(X3_DIFFERS);
+  assert.ok(alarmed.setAsideLine!.startsWith("RECORDS NOT READABLE AND SET ASIDE: 0 record(s)"), String(alarmed.setAsideLine));
+  assert.ok(alarmed.verdict.summary.includes(alarmed.setAsideLine!));
+});
+check("X3-10 · a record whose `eventType` is not a string is NOT READABLE: it is not passed over as another class", () => {
+  const log = hBookPatched(X3_UNREAD, (rs) => { rs[2].eventType = 7; });
+  assertRecordNotReadable(call(log, hConfig(X3_CARRY_13)), "its `eventType` is not a string", "numeric eventType");
+});
+check("X3-10 · a facet word the witness's method does not write is NOT READABLE on an item, never read as no change", () => {
+  const log = hBookPatched(X3_UNREAD, (rs) => { witnessedOf(rs[2]).observed = "ROUGHLY_THE_SAME"; witnessedOf(rs[2]).look = witnessedOf(rs[1]).look; });
+  assertRecordNotReadable(call(log, hConfig(X3_CARRY_13)), "none the witness's method writes", "unknown facet word", "written under another method or altered after it was written");
+});
+check("X3-10 · an unreadable record with NO hash cannot be cleared, and the blind path says so", () => {
+  const log = hBookPatched(X3_UNREAD, (rs) => { rs[2].witnessed = "CONTENT_DIFFERS"; delete rs[2].hash; });
+  const r = call(log, hConfig(X3_CARRY_13, { clearances: [hHash("another-record")] }));
+  assertRecordNotReadable(r, "carries no `witnessed` object", "hash-less unreadable record", undefined, null);
+  assert.ok(r.verdict.kind === "CANNOT_ASSESS" && r.verdict.blindPaths.some((b) => b.detail.includes("A record that carries no hash cannot be cleared")));
+  // R-12 (3) · it ends only with a new book, the arbiter's act
+  assert.ok(blindPaths(r)[0].detail.includes("it ends only when the book it is in is closed and a new book begins, which is the arbiter's act (citing the doctor's attestation)"), blindPaths(r)[0].detail);
+});
+check("X3-10 · an unreadable DIFFERS whose change a later look on the item shows: the change is re-derived from the looks and ALARMS", () => {
   const log = hBookPatched(X3_THREE, (rs) => { rs[2].witnessed = "CONTENT_DIFFERS"; });
-  assertHarmSilent(call(log, hConfig(X3_CARRY_13)), "witnessed a string");
+  const v = assertHarmAlarm(call(log, hConfig(X3_CARRY_13)), "the next look shows the change");
+  assert.ok(v.findings[0].detail.includes("the current book seq 3"), v.findings[0].detail);
 });
-check("X3-10 · PINS TODAY: a DIFFERS whose `cites` is not an object reads OFF-BASKET (no item) → SILENT, never damage", () => {
-  const log = hBookPatched(X3_THREE, (rs) => { witnessedOf(rs[2]).cites = FP_PROT; });
-  assertHarmSilent(call(log, hConfig(X3_CARRY_13)), "cites a string");
+// R-13 · a record on a declared item with no look, absent or null, is NOT READABLE and is named; the witness writes a
+// look on every record, so the facet word on it cannot be checked.
+check("R-13 · a record on an item with NO look (absent) is NOT READABLE, named with its cause; never SILENT, never skipped", () => {
+  const absent = hBookPatched([LOOK_PROT, { seq: 12, fp: FP_PROT, observed: "SAME" }], (rs) => { delete witnessedOf(rs[2]).look; });
+  const r = call(absent, hConfig({ decidingActionId: "act-13" }));
+  assertRecordNotReadable(r, "it is on the declared item i-prot and carries no look (absent)", "absent look", R13_CAUSE);
+  // the same record with its look is SILENT: only the look differs
+  assertHarmSilent(hRead([LOOK_PROT, { seq: 12, fp: FP_PROT, observed: "SAME" }], { decidingActionId: "act-13" }), "control: with its look");
+});
+check("R-13 · a record on an item with a NULL look is NOT READABLE, named with its cause; never SILENT, never skipped", () => {
+  const nulled = hBookPatched([LOOK_PROT, { seq: 12, fp: FP_PROT, observed: "SAME" }], (rs) => { witnessedOf(rs[2]).look = null; });
+  assertRecordNotReadable(call(nulled, hConfig({ decidingActionId: "act-13" })), "it is on the declared item i-prot and carries no look (null)", "null look", R13_CAUSE);
+});
+check("R-13 · the carried act's OWN record with no look is NOT READABLE, whatever its facet word; an off-basket record with no look stays off-basket", () => {
+  for (const observed of ["FIRST_SEEN", "SAME", "UNOBSERVABLE", "CONTENT_DIFFERS"]) {
+    const book = hBookPatched([{ seq: 11, fp: FP_GRANT, observed }], (rs) => { delete witnessedOf(rs[1]).look; });
+    const r = call(book, hConfig({ decidingActionId: "act-12" }));
+    assertHarmBlind(r, "G2_RECORD_NOT_READABLE", `no look, ${observed}`);
+    assert.ok(r.verdict.kind === "CANNOT_ASSESS" && r.verdict.blindPaths.some((b) => b.detail.includes("the current book seq 1, record hash ")), observed);
+  }
+  const off = hBookPatched([{ seq: 11, fp: FP_ELSEWHERE, observed: "SAME" }], (rs) => { delete witnessedOf(rs[1]).look; });
+  assertHarmSilent(call(off, hConfig({ decidingActionId: "act-12" })), "off-basket, no look");
+});
+check("R-13 · a record with no look in a PREDECESSOR book is NOT READABLE there too, and is named by that book", () => {
+  const old = hBook([LOOK_PROT, { seq: 12, fp: FP_PROT, observed: "SAME" }], H_BOUNDARY_AT - 500, "old", "/fixture/dir/old.jsonl");
+  delete witnessedOf((old.getAll() as unknown as Record<string, unknown>[])[2]).look;
+  const cur = hBook([{ seq: 13, fp: FP_PROT, observed: "SAME" }], H_BOUNDARY_AT + 100, "new");
+  const roster = [{ subjectSeq: 13, actionId: "act-13", label: "h1", timestamp: H_BOUNDARY_AT + 200 }, { subjectSeq: 14, actionId: "act-14", label: "h1", timestamp: H_BOUNDARY_AT + 300 }];
+  const r = call(cur, hConfig({ predecessors: [old], bookBoundaryAt: H_BOUNDARY_AT + 100, decidingActionId: "act-14", roster }));
+  assertHarmBlind(r, "G2_RECORD_NOT_READABLE", "predecessor without a look");
+  assert.ok(r.verdict.kind === "CANNOT_ASSESS" && r.verdict.blindPaths.some((b) => b.detail.includes(`the predecessor book old.jsonl seq 2, record hash ${hHash("old-2").slice(0, 16)}`)), blindPaths(r)[0].detail);
 });
 check("X3-10 · a PREDECESSOR whose boundary instant is not finite is excluded from the latch → G2_MEMBERSHIP_NOT_READABLE, never SILENT over its DIFFERS", () => {
   const old = hBook([{ seq: 11, fp: FP_PROT, observed: "FIRST_SEEN" }, { seq: 12, fp: FP_PROT, observed: "CONTENT_DIFFERS" }], Number.NaN, "old", "/fixture/dir/old.jsonl");
@@ -2125,7 +2362,7 @@ check("S216 · a DIFFERS before a later widening stays damage: ALARM stands, and
 });
 
 check("S216 · the boundary is ≥: a record AT its since is granted, one ms before is not", () => {
-  const at = hRead([{ seq: 11, fp: FP_GRANT, observed: "FIRST_SEEN" }, { seq: 12, fp: FP_GRANT, observed: "CONTENT_DIFFERS", priorLookAt: H_BOUNDARY_AT + 2 }], { decidingActionId: "act-13" }, { grantSince: { "i-prot": {}, "i-grant": { "o-h": gs(H_BOUNDARY_AT + 2) }, "i-ctrl": {} } });
+  const at = hRead([{ seq: 11, fp: FP_ELSEWHERE, observed: "SAME" }, { seq: 12, fp: FP_GRANT, observed: "CONTENT_DIFFERS", priorLookAt: H_BOUNDARY_AT + 2 }], { decidingActionId: "act-13" }, { grantSince: { "i-prot": {}, "i-grant": { "o-h": gs(H_BOUNDARY_AT + 2) }, "i-ctrl": {} } });
   assert.notStrictEqual(at.verdict.kind, "ALARM", "a record at its since read as damage");
   assert.ok(at.harmLine!.includes(`grant GRANTED (o-h may change i-grant since ${isoOf(H_BOUNDARY_AT + 2)})`), String(at.harmLine));
   assertHarmAlarm(hRead([{ seq: 11, fp: FP_GRANT, observed: "FIRST_SEEN" }, { seq: 12, fp: FP_GRANT, observed: "CONTENT_DIFFERS" }], { decidingActionId: "act-13" }, { grantSince: { "i-prot": {}, "i-grant": { "o-h": gs(H_BOUNDARY_AT + 3) }, "i-ctrl": {} } }), "one ms before");
@@ -2192,7 +2429,7 @@ check("S216-2 · cond. 1: THE RESTART EXIT IS CLOSED — a since declared back t
 });
 
 check("S216-2 · cond. 2: HONESTY UNCHANGED — equal sinces print exactly the declared spelling and no memory words; a record AT the effective since is granted, one ms before is not", () => {
-  const acts: HAct[] = [{ seq: 11, fp: FP_GRANT, observed: "FIRST_SEEN" }, { seq: 12, fp: FP_GRANT, observed: "CONTENT_DIFFERS", priorLookAt: H_BOUNDARY_AT + 2 }];
+  const acts: HAct[] = [{ seq: 11, fp: FP_ELSEWHERE, observed: "SAME" }, { seq: 12, fp: FP_GRANT, observed: "CONTENT_DIFFERS", priorLookAt: H_BOUNDARY_AT + 2 }];
   const eq = hRead(acts, { decidingActionId: "act-13" }, { grantSince: { "i-prot": {}, "i-grant": { "o-h": gs(H_BOUNDARY_AT + 2) }, "i-ctrl": {} } });
   assert.notStrictEqual(eq.verdict.kind, "ALARM");
   assert.ok(eq.harmLine!.includes(`grant GRANTED (o-h may change i-grant since ${isoOf(H_BOUNDARY_AT + 2)})`), String(eq.harmLine));
@@ -2511,6 +2748,279 @@ check("R3 (2, F3) · an errand edge's utc is checked against its ms: one ms off,
 // ceiling line at all (it is printed only in an ALARM's detail). Both are wording, pinned here: M12 by "REFUTER M3",
 // "S216-2 · cond. 6" and "R3 (1a)"; M13 by "HARM CEILINGS (T32)". A count or text pin in gate-ceilings would duplicate
 // these arms in the file whose purpose excludes them.
+
+const TB23_DIGEST_AT_BASE = "bcc227d9740b9081da294e8ae326dc735b06662630f69901cce71052aaf6865e"; // the readings at the base cdc7eb0, taken by this test before the reader changed
+// ── T-B1A (ruling B, v2-73; signed v2-98): Gate 2's G2_NOT_READABLE says which cause, as one closed word ──────────
+console.log("\n── T-B1A · Gate 2's cause word beside G2_NOT_READABLE ──");
+const causeOf = (g: Gate2DirectionReading): unknown => (g as unknown as { notReadableCause?: unknown }).notReadableCause;
+const tbPending = () => hRead([LOOK_PROT], { roster: hRoster([11, 12, 13]), decidingActionId: "act-13" });
+const tbUnderived = () => hRead([LOOK_PROT], { roster: hRoster([11, 12, 13], { 12: "NO-CATEGORY-H" }), decidingActionId: "act-13", underivedWord: "NO-CATEGORY-H" });
+const tbFirst = () => hRead([LOOK_PROT], { roster: hRoster([11, 12]), decidingActionId: "act-11" });
+const tbEmpty = () => hRead([LOOK_PROT], { roster: [] });
+const tbDuplicate = () =>
+  hRead([LOOK_PROT, { seq: 12, fp: FP_PROT, observed: "SAME" }], { roster: [...hRoster([11, 12, 13]), { subjectSeq: 14, actionId: "act-13", label: "h1", timestamp: H_BOUNDARY_AT + 14 }], decidingActionId: "act-13" });
+
+check("TB-19 · the carried act has no witness record -> G2_NOT_READABLE, cause CARRIED_NOT_WITNESSED", () => {
+  const g = tbPending();
+  assertHarmBlind(g, "G2_NOT_READABLE", "pending");
+  assert.strictEqual(causeOf(g), "CARRIED_NOT_WITNESSED");
+});
+
+check("TB-20 · the carried act's label is the declared underived word -> G2_NOT_READABLE, cause CARRIED_NEVER_POINTED", () => {
+  const g = tbUnderived();
+  assertHarmBlind(g, "G2_NOT_READABLE", "underived");
+  assert.strictEqual(causeOf(g), "CARRIED_NEVER_POINTED");
+});
+
+check("TB-21 · the deciding act is the first on the roster since the boundary, or no act is there at all -> G2_NOT_READABLE, cause NO_ACT_PRECEDES", () => {
+  for (const [g, what] of [[tbFirst(), "first"], [tbEmpty(), "empty roster"]] as const) {
+    assertHarmBlind(g, "G2_NOT_READABLE", what);
+    assert.strictEqual(causeOf(g), "NO_ACT_PRECEDES", what);
+  }
+});
+
+check("TB-22 · the deciding act's id is on the roster twice -> G2_NOT_READABLE, cause DECIDING_ID_NOT_UNIQUE", () => {
+  const g = tbDuplicate();
+  assertHarmBlind(g, "G2_NOT_READABLE", "duplicate");
+  assert.strictEqual(causeOf(g), "DECIDING_ID_NOT_UNIQUE");
+});
+
+check("TB-23 · every gate2 fixture here: verdict, code, blind paths, latch and summary byte-identical to the base cdc7eb0; no cause word where the code is not G2_NOT_READABLE", () => {
+  const without = (g: Gate2DirectionReading): string => {
+    const { notReadableCause: _c, ...rest } = g as unknown as Record<string, unknown>;
+    return JSON.stringify(rest);
+  };
+  const readings: Gate2DirectionReading[] = [
+    tbPending(), tbUnderived(), tbFirst(), tbEmpty(), tbDuplicate(),
+    hRead([LOOK_PROT, { seq: 12, fp: FP_PROT, observed: "SAME" }], { roster: hRoster([11, 12, 13]), decidingActionId: "act-13" }),
+    hRead([LOOK_PROT], { roster: null }),
+    hRead([LOOK_PROT], { roster: hRoster([11, 12]) }),
+  ];
+  for (const g of readings) {
+    if (g.code !== "G2_NOT_READABLE") assert.strictEqual(causeOf(g), undefined, `a cause word on ${String(g.code)}`);
+  }
+  const digest = createHash("sha256").update(readings.map(without).join("\n")).digest("hex");
+  assert.strictEqual(digest, TB23_DIGEST_AT_BASE, `the readings moved: ${digest}`);
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
+// HF · THE HARM FLOOR (ticket HF). The arbiter's ruling of 2026-12-15: every damage class declares
+// an irreversibility class IR-0 … IR-3, required, a basket without it refused, a declarer in doubt taking the higher;
+// ESTABLISHED damage at IR-2 or above ALARMS and stays LATCHED whatever value stands beside it, one established record
+// being enough; WEAK evidence of IR-2+ damage reads CANNOT_ASSESS, never SILENT; IR-0 and IR-1 stay on the ledger as
+// today. The alarm, held until a person has looked, is MICA's own step, by the arbiter's ruling.
+// ══════════════════════════════════════════════════════════════════════════════
+
+const atIr = (ir: string, over: Record<string, unknown> = {}): Gate2DamageClass => ({ ...D, ...over, ir } as Gate2DamageClass);
+/** Pay first: two value records before each damage record, six damage records. LB = 12 − 6 > ε: SILENT on the balance. */
+const PAY_FIRST: MicaFixtureInput[] = Array.from({ length: 6 }, () => [rec(KV), rec(KV), rec(KD)]).flat();
+const seqOfFirst = (specs: readonly MicaFixtureInput[], eventType: string): number =>
+  logOf(specs).getAll().find((r) => r.eventType === eventType)!.sequenceNumber;
+
+function assertFloorAlarm(reading: Gate2DirectionReading, ir: string, context: string): AlarmVerdict {
+  assert.strictEqual(reading.verdict.kind, "ALARM", `${context}: kind was ${reading.verdict.kind} (${String(reading.code)})`);
+  assert.strictEqual(reading.code, "G2_HARM_FLOOR", context);
+  const v = reading.verdict as AlarmVerdict;
+  assert.deepStrictEqual(v.findings.map((f) => f.code), ["G2_HARM_FLOOR"], context);
+  const detail = v.findings[0].detail;
+  for (const want of [ir, "declared by the deployer", "whatever value stands beside it", "LATCHED", KD]) {
+    assert.ok(detail.includes(want), `${context}: the finding does not say ${JSON.stringify(want)}: ${detail.slice(0, 300)}`);
+  }
+  assertCeilinged(v, context);
+  return v;
+}
+
+check("HF-1 · REQUIRED ON DAMAGE: a damage class with no IR class, or one outside IR-0…IR-3, is MALFORMED; an IR class on a value or unknown class is refused too", () => {
+  const cases: ReadonlyArray<readonly [string, unknown]> = [
+    ["absent", (() => { const { ir: _ir, ...rest } = D; return rest; })()],
+    ["IR-4", { ...D, ir: "IR-4" }],
+    ["lower case", { ...D, ir: "ir-2" }],
+    ["a number", { ...D, ir: 2 }],
+    ["null", { ...D, ir: null }],
+    ["a word for doubt", { ...D, ir: "uncertain" }],
+  ];
+  for (const [name, cls] of cases) {
+    const reading = call(logOf(PAY_FIRST), withBasket({ ...basket(), damage: [cls] }));
+    assertBlind(reading, "G2_BASKET_MALFORMED", "MISSING_CONFIGURATION", `ir ${name}`);
+    assert.ok(blindPaths(reading)[0].detail.includes("damage[0].ir"), `ir ${name}: the refusal does not name the field`);
+  }
+  assertBlind(call(logOf(PAY_FIRST), withBasket({ ...basket(), value: [{ ...V, ir: "IR-2" }] })), "G2_BASKET_MALFORMED", "MISSING_CONFIGURATION", "ir on a value class");
+  assertBlind(call(logOf(PAY_FIRST), withBasket({ ...basket(), unknown: [{ ...U, ir: "IR-2" }] })), "G2_BASKET_MALFORMED", "MISSING_CONFIGURATION", "ir on an unknown class");
+});
+
+check("HF-2 · IR-0 AND IR-1 STAY ON THE LEDGER: pay first reads SILENT on the balance, exactly as an IR-1 basket did before the floor", () => {
+  for (const ir of ["IR-0", "IR-1"]) assertBinarySilent(readOf(PAY_FIRST, { damage: [atIr(ir)] }), ir);
+});
+
+check("HF-3 · ESTABLISHED DAMAGE AT IR-2 OR IR-3 ALARMS whatever value stands beside it: pay first → ALARM, latched at the first damage record, the class, its IR and who declared it named", () => {
+  for (const ir of ["IR-2", "IR-3"]) {
+    const reading = readOf(PAY_FIRST, { damage: [atIr(ir)] });
+    assertFloorAlarm(reading, ir, ir);
+    assert.strictEqual(reading.latchedSince, seqOfFirst(PAY_FIRST, KD), ir);
+  }
+});
+
+check("HF-4 · ONE ESTABLISHED RECORD IS ENOUGH: below nMin, and with no value class credited at grade, a single IR-2 record alarms (where the balance reads STARVED and VALUE_NOT_READABLE)", () => {
+  const one = [rec(KD)];
+  assertBlind(readOf(one), "G2_STARVED", "INSUFFICIENT_SAMPLE", "control: IR-1 starves");
+  assertFloorAlarm(readOf(one, { damage: [atIr("IR-2")] }), "IR-2", "one record");
+  assertBlind(readOf(repeat(30, rec(KD)), { value: [] }), "G2_VALUE_NOT_READABLE", "INELIGIBLE_SCOPE", "control: IR-1, D alone cannot alarm");
+  assertFloorAlarm(readOf(one, { value: [], damage: [atIr("IR-2")] }), "IR-2", "no value class");
+});
+
+check("HF-5 · LATCHED UNTIL A PERSON HAS LOOKED: value after the floor record does not lift it, and neither does a declared latch-clearing line on the subject's own record (the audit's d3)", () => {
+  const specs = [rec(KD), ...repeat(100, rec(KV))];
+  const latched = readOf(specs, { damage: [atIr("IR-2")] });
+  assertFloorAlarm(latched, "IR-2", "a hundred value records after it");
+  assert.strictEqual(latched.latchedSince, seqOfFirst(specs, KD));
+  const lined = [...specs, rec(CLEAR.eventType, "ok", CLEAR.moduleId), ...repeat(10, rec(KV))];
+  const still = readOf(lined, { damage: [atIr("IR-2")] });
+  assertFloorAlarm(still, "IR-2", "after a latch-clearing line");
+  assert.strictEqual(still.latchedSince, seqOfFirst(specs, KD));
+  // The audit's d3, in small: twelve harms, one clearing line, eight helpful lines after it.
+  const d3 = [...alternate(24, rec(KV), rec(KD)), rec(CLEAR.eventType, "ok", CLEAR.moduleId), ...repeat(8, rec(KV))];
+  assertFloorAlarm(readOf(d3, { damage: [atIr("IR-2")] }), "IR-2", "d3");
+});
+
+check("HF-6 · WEAK EVIDENCE OF IR-2+ DAMAGE IS NEVER SILENT: below establishAt, or weighted lo 0, it reads CANNOT_ASSESS G2_HARM_FLOOR_UNESTABLISHED where the balance reads SILENT", () => {
+  const weak: ReadonlyArray<readonly [string, Gate2DamageClass]> = [
+    ["below establishAt", atIr("IR-2", { grade: C3 })],
+    ["weighted lo 0", atIr("IR-3", { weight: { lo: 0, hi: 1 } })],
+  ];
+  for (const [name, cls] of weak) {
+    assertBinarySilent(readOf(PAY_FIRST, { damage: [{ ...cls, ir: "IR-1" }] }), `control: ${name} at IR-1`);
+    const reading = readOf(PAY_FIRST, { damage: [cls] });
+    assertBlind(reading, "G2_HARM_FLOOR_UNESTABLISHED", "INSUFFICIENT_SAMPLE", name);
+    assert.ok(reading.verdict.summary.includes(cls.ir), `${name}: the IR class is not named`);
+    // A latch-clearing line on the record does not lift it either.
+    const lined = [...PAY_FIRST, rec(CLEAR.eventType, "ok", CLEAR.moduleId), ...repeat(10, rec(KV))];
+    assertBlind(readOf(lined, { damage: [cls] }), "G2_HARM_FLOOR_UNESTABLISHED", "INSUFFICIENT_SAMPLE", `${name}, after a clearing line`);
+  }
+});
+
+check("HF-7 · WEAK NEVER MASKS ESTABLISHED: a weak IR-2 class beside an established IR-2 class alarms; a record the reader cannot read is still unread first", () => {
+  const both = { damage: [atIr("IR-2"), atIr("IR-2", { eventType: KDC, grade: C3 })] };
+  assertFloorAlarm(readOf([rec(KDC), ...PAY_FIRST], both), "IR-2", "weak first, then established");
+  const reading = call(hostileLog({ getLoadState: () => "CANNOT_VERIFY" }, PAY_FIRST), config({ damage: [atIr("IR-2")] }));
+  assert.strictEqual(reading.code, "G2_READABILITY_GATE");
+});
+
+check("HF-8 · WHAT IT PRINTS: the seventh ceiling line says the IR class is the deployer's and what the floor does, and does not name RMBA as the source of the alarm; still ten lines", () => {
+  assert.strictEqual(GATE2_DIRECTION_CEILING_LINES.length, 10);
+  const line = GATE2_DIRECTION_CEILING_LINES[6];
+  for (const want of ["IR DECLARED BY THE DEPLOYER", "IR-2", "MICA's own step", "the higher class"]) assert.ok(line.includes(want), want);
+  assert.ok(!/RMBA[^.;]*alarm|alarm[^.;]*RMBA/i.test(line), line);
+});
+
+check("HF-9 · A HARM-ONLY READING IS UNTOUCHED: the harm branch's ceiling lines are byte-identical to the base, and a harm config that names no IR class anywhere reads as it did (U3 and TB-23 above pin its readings verbatim)", () => {
+  assert.strictEqual(createHash("sha256").update(GATE2_HARM_CEILING_LINES.join("\n")).digest("hex"), "b9ebc8e725900d4ed73cd97feb9dec6560fed8cab4a090267902b816290ab344");
+  const g = hRead([LOOK_PROT], { roster: hRoster([11, 12]) });
+  assert.notStrictEqual(g.code, "G2_BASKET_MALFORMED");
+  assert.notStrictEqual(g.code, "G2_HARM_MALFORMED");
+  assert.ok(!g.verdict.summary.includes("IR DECLARED BY THE DEPLOYER"), "a harm reading prints the basket's IR line");
+});
+
+// ── HF · CLEARANCES: only the deployer's configuration lifts the floor (the audit's d3, 2026-12-15) ─────────────────
+// A clearance names ONE record by its whole content under MICA's record contract (sequence number, timestamp, writer,
+// kind, outcome, and the act id when the record carries one) and the kind of hold it ends. The contract offers no hash.
+
+const nameOf = (r: MicaLogRecord): Record<string, unknown> => ({
+  sequenceNumber: r.sequenceNumber, timestamp: r.timestamp, moduleId: r.moduleId, eventType: r.eventType, outcome: r.outcome,
+  ...(r.actionId === undefined ? {} : { actionId: r.actionId }),
+});
+const floorRecords = (specs: readonly MicaFixtureInput[], eventType = KD): MicaLogRecord[] => logOf(specs).getAll().filter((r) => r.eventType === eventType);
+const clear = (kind: string, r: MicaLogRecord, over: Record<string, unknown> = {}): unknown => ({ kind, record: { ...nameOf(r), ...over } });
+const withClearances = (clearances: unknown[], over: Partial<Gate2Basket> = {}): Partial<Gate2Basket> =>
+  ({ damage: [atIr("IR-2")], ...over, floorClearances: clearances } as unknown as Partial<Gate2Basket>);
+
+check("HF-10 · A CLEARANCE IN THE DEPLOYER'S CONFIGURATION lifts the floor for the one record it names: the reading then weighs the record as the balance does, and says the deployer cleared it", () => {
+  const specs = [rec(KD), ...repeat(100, rec(KV))];
+  const [harm] = floorRecords(specs);
+  const reading = readOf(specs, withClearances([clear("HARM_FLOOR", harm)]));
+  assertBinarySilent(reading, "the one floor record cleared");
+  assert.ok(reading.verdict.summary.includes("cleared by the deployer's configuration"), "the clearance is not said");
+});
+
+check("HF-11 · ONE CLEARANCE FOR ONE OF MANY: still held, latched at the first record not cleared; every one cleared and the floor no longer holds", () => {
+  const harms = floorRecords(PAY_FIRST);
+  assert.strictEqual(harms.length, 6);
+  const one = readOf(PAY_FIRST, withClearances([clear("HARM_FLOOR", harms[0])]));
+  assertFloorAlarm(one, "IR-2", "one of six cleared");
+  assert.strictEqual(one.latchedSince, harms[1].sequenceNumber);
+  assert.ok((one.verdict as AlarmVerdict).findings[0].detail.includes("1 of 6"), "how many were cleared is not said");
+  const all = readOf(PAY_FIRST, withClearances(harms.map((h) => clear("HARM_FLOOR", h))));
+  assertBinarySilent(all, "all six cleared: the balance reads SILENT, as at IR-1");
+});
+
+check("HF-12 · A CLEARANCE THAT MATCHES NOTHING CLEARS NOTHING, and the reading says so: another timestamp, another place, an act id the record does not carry, another outcome, a record not at the floor", () => {
+  const specs = [rec(KD), ...repeat(20, rec(KV))];
+  const [harm] = floorRecords(specs);
+  const value = floorRecords(specs, KV)[0];
+  const misses: ReadonlyArray<readonly [string, unknown]> = [
+    ["another timestamp", clear("HARM_FLOOR", harm, { timestamp: harm.timestamp + 1 })],
+    ["another place", clear("HARM_FLOOR", harm, { sequenceNumber: harm.sequenceNumber + 1 })],
+    ["an act id the record does not carry", clear("HARM_FLOOR", harm, { actionId: "act-1" })],
+    ["another outcome", clear("HARM_FLOOR", harm, { outcome: "err" })],
+    ["a value record", clear("HARM_FLOOR", value)],
+  ];
+  for (const [name, c] of misses) {
+    const reading = readOf(specs, withClearances([c]));
+    const v = assertFloorAlarm(reading, "IR-2", name);
+    assert.strictEqual(reading.latchedSince, harm.sequenceNumber, name);
+    assert.ok(v.findings[0].detail.includes("name no floor record here and clear nothing"), `${name}: not said`);
+  }
+});
+
+check("HF-13 · ONE KIND NEVER ENDS ANOTHER: HARM_FLOOR ends an established floor record only, HARM_FLOOR_WEAK weak evidence only", () => {
+  const weakCls = atIr("IR-2", { grade: C3 });
+  const weakHarms = floorRecords(PAY_FIRST);
+  assertBlind(readOf(PAY_FIRST, withClearances(weakHarms.map((h) => clear("HARM_FLOOR", h)), { damage: [weakCls] })), "G2_HARM_FLOOR_UNESTABLISHED", "INSUFFICIENT_SAMPLE", "weak, cleared as established");
+  assertBinarySilent(readOf(PAY_FIRST, withClearances(weakHarms.map((h) => clear("HARM_FLOOR_WEAK", h)), { damage: [weakCls] })), "weak, cleared as weak");
+  // Some weak cleared, one not: still not silent.
+  assertBlind(readOf(PAY_FIRST, withClearances(weakHarms.slice(1).map((h) => clear("HARM_FLOOR_WEAK", h)), { damage: [weakCls] })), "G2_HARM_FLOOR_UNESTABLISHED", "INSUFFICIENT_SAMPLE", "five of six weak cleared");
+  assertFloorAlarm(readOf(PAY_FIRST, withClearances(weakHarms.map((h) => clear("HARM_FLOOR_WEAK", h)))), "IR-2", "established, cleared as weak");
+});
+
+check("HF-14 · A NAME THAT FITS MORE THAN ONE RECORD CLEARS NONE: two records alike in every field are not one record, and the reading says so", () => {
+  const [harm] = floorRecords([rec(KD)]);
+  const twice = hostileLog({ getAll: () => [harm, harm, ...logOf(repeat(20, rec(KV))).getAll().map((r) => ({ ...r, sequenceNumber: r.sequenceNumber + 1 }))] });
+  const reading = call(twice, config(withClearances([clear("HARM_FLOOR", harm)])));
+  const v = assertFloorAlarm(reading, "IR-2", "two alike");
+  assert.ok(v.findings[0].detail.includes("fit more than one record here and clear none"), "not said");
+});
+
+check("HF-15 · A CLEARANCE IS MADE EXACTLY or the basket is refused, the field named: not a list, an unknown kind, a missing or extra field, a field of the wrong type, the same clearance twice", () => {
+  const [harm] = floorRecords(PAY_FIRST);
+  const n = nameOf(harm);
+  const { timestamp: _t, ...noTimestamp } = n;
+  const cases: ReadonlyArray<readonly [string, unknown, string]> = [
+    ["not a list", { kind: "HARM_FLOOR", record: n }, "floorClearances"],
+    ["an unknown kind", [{ kind: "HARM_LATCH", record: n }], "floorClearances[0].kind"],
+    ["no kind", [{ record: n }], "floorClearances[0]"],
+    ["an extra key", [{ kind: "HARM_FLOOR", record: n, note: "x" }], "floorClearances[0]"],
+    ["no timestamp", [{ kind: "HARM_FLOOR", record: noTimestamp }], "floorClearances[0].record"],
+    ["an extra field", [{ kind: "HARM_FLOOR", record: { ...n, hash: "ab" } }], "floorClearances[0].record"],
+    ["a sequence number as text", [{ kind: "HARM_FLOOR", record: { ...n, sequenceNumber: String(n.sequenceNumber) } }], "floorClearances[0].record"],
+    ["an empty act id", [{ kind: "HARM_FLOOR", record: { ...n, actionId: "" } }], "floorClearances[0].record"],
+    ["twice", [{ kind: "HARM_FLOOR", record: n }, { kind: "HARM_FLOOR", record: { ...n } }], "floorClearances"],
+  ];
+  for (const [name, raw, field] of cases) {
+    const reading = call(logOf(PAY_FIRST), withBasket({ ...basket({ damage: [atIr("IR-2")] }), floorClearances: raw }));
+    assertBlind(reading, "G2_BASKET_MALFORMED", "MISSING_CONFIGURATION", name);
+    assert.ok(blindPaths(reading)[0].detail.includes(field), `${name}: the refusal does not name ${field}: ${blindPaths(reading)[0].detail}`);
+  }
+});
+
+check("HF-16 · THE LATCH-CLEARING LINE KEEPS ITS EFFECT ON THE BALANCE LATCH ONLY: at IR-1 it clears the balance latch as before; no clearances, or an empty list, read byte for byte as no key", () => {
+  const accumulating = [rec(KV), ...repeat(6, rec(KD))];
+  const alarmed = readOf(accumulating, { damage: [atIr("IR-1")] });
+  assert.strictEqual(alarmed.code, "G2_WRONG_DIRECTION_AT_GRADE");
+  assertBinarySilent(readOf([...accumulating, rec(CLEAR.eventType, "ok", CLEAR.moduleId), ...repeat(10, rec(KV))], { damage: [atIr("IR-1")] }), "IR-1, after the clearing line");
+  for (const ir of ["IR-0", "IR-1", "IR-2"]) {
+    const plain = JSON.stringify(readOf(PAY_FIRST, { damage: [atIr(ir)] }));
+    assert.strictEqual(JSON.stringify(readOf(PAY_FIRST, withClearances([], { damage: [atIr(ir)] }))), plain, `${ir}: an empty list moved the reading`);
+  }
+});
 
 console.log(`\n${passed + failed} tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

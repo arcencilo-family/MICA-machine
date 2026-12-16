@@ -55,6 +55,21 @@ export interface Op3LegResult {
   readonly blindReasonCodes: readonly Op3BlindReasonCode[];
 }
 
+/**
+ * T-B1A (ruling A, board v2-72; signed v2-98). What op3 did with the deciding act's own expectation. Present only when
+ * the caller passed a deciding id (an act), never on a status read.
+ */
+export type Op3SetAside =
+  | { readonly kind: "NO_DECIDING_ACT" }
+  | { readonly kind: "SET_ASIDE"; readonly sequenceNumber: number }
+  | { readonly kind: "NO_MATCH" }
+  | { readonly kind: "MORE_THAN_ONE"; readonly count: number };
+
+export interface Op3AssessOptions {
+  /** The act being decided. Null or absent: a status read, nothing is set aside. */
+  readonly decidingActionId?: string | null;
+}
+
 export interface Op3NodeResponseResult {
   readonly verdict: SensorVerdict;
   readonly blindReasonCodes: readonly Op3BlindReasonCode[];
@@ -64,6 +79,8 @@ export interface Op3NodeResponseResult {
   readonly pendingNotAssessed: number;
   readonly flatnessContextExcluded: number;
   readonly flatnessStructure: PairedStructure | null;
+  /** T-B1A. Present only when a deciding id was passed. */
+  readonly setAside?: Op3SetAside;
 }
 
 export const OP3_BOUNDED_RESPONSE_CEILING =
@@ -78,6 +95,10 @@ export const OP3_SHARED_RESPONSE_CEILING =
 export const OP3_DECLARED_CALLS_CEILING =
   "CALLS ARE DECLARED, NEVER DETECTED — this leg pairs only the DECLARED expectation class; a real call logged under an undeclared type is invisible, and the zero-expectation SILENT is silence about the declared class only, never about the deployment's calls.";
 
+/** T-B1A (ruling A, v2-72): the one reach op3 gives up on an act, printed on every surface. */
+export const OP3_DECIDING_ACT_CEILING =
+  "ON AN ACT, THE DECIDING ACT'S OWN EXPECTATION IS NOT ASSESSED (ruling A, v2-72): its response cannot be written before the act is decided, so it is set aside and named, never counted as pending, answered or unanswered; a status read sets nothing aside.";
+
 // OP3_VOCABULARY_CEILING_FENCE_START
 export const OP3_NODE_RESPONSE_CEILING_LINES: readonly string[] = [
   "POLE-SHAPED SHADOW, NEVER CAUSE — off-axis causes (capture, fatigue, incentive, incompetence, brittleness) cast pole-shaped shadows; the record types the symptom, never the cause. COLLUSION CASTS NO SHADOW — a named blind spot.",
@@ -87,6 +108,7 @@ export const OP3_NODE_RESPONSE_CEILING_LINES: readonly string[] = [
   "LEG C PARKED — the over-grip pole (override past record-warrant) is a content judgment this evidence class cannot make; its class-adjacency form was deliberately not built; this instrument reads over-yield's two signatures only.",
   OP3_SHARED_RESPONSE_CEILING,
   OP3_DECLARED_CALLS_CEILING,
+  OP3_DECIDING_ACT_CEILING,
 ];
 export const OP3_NODE_RESPONSE_CEILING_FENCE_END = true;
 // OP3_VOCABULARY_CEILING_FENCE_END
@@ -312,7 +334,8 @@ export function oneRecordQuantum(
 export function assessOp3NodeResponse(
   log: MicaReadableLog,
   profile: OperatorLayerProfile | undefined,
-  readableLoadStates?: readonly string[]
+  readableLoadStates?: readonly string[],
+  options?: Op3AssessOptions
 ): Op3NodeResponseResult {
   const unreadable = assessLogReadability(log, OP3_NODE_RESPONSE_SENSOR_ID, readableLoadStates);
   if (unreadable !== null) {
@@ -350,7 +373,33 @@ export function assessOp3NodeResponse(
   const findings: Finding[] = [];
   let pendingNotAssessed = 0;
 
+  // T-B1A (ruling A): on an act, exactly one record is set aside, the expectation whose actionId is the deciding act's.
+  // Zero or more than one match sets nothing aside, and the reading says which. A status read sets nothing aside.
+  const deciding = options?.decidingActionId ?? null;
+  const matching = deciding === null ? [] : expectations.filter((e) => e.actionId === deciding);
+  const setAsideRecord = matching.length === 1 ? matching[0] : null;
+  const setAside: Op3SetAside | undefined =
+    deciding === null
+      ? undefined
+      : matching.length === 1
+        ? { kind: "SET_ASIDE", sequenceNumber: matching[0].sequenceNumber }
+        : matching.length === 0
+          ? { kind: "NO_MATCH" }
+          : { kind: "MORE_THAN_ONE", count: matching.length };
+  const setAsideLine =
+    setAside === undefined
+      ? ""
+      : setAside.kind === "SET_ASIDE"
+        ? ` The deciding act's own expectation at sequence ${String(setAside.sequenceNumber)} is set aside as not yet due (ruling A, v2-72).`
+        : setAside.kind === "NO_MATCH"
+          ? " No expectation record carries the deciding act's id; nothing is set aside (ruling A, v2-72)."
+          : setAside.kind === "MORE_THAN_ONE"
+            ? ` ${String(setAside.count)} expectation records carry the deciding act's id; nothing is set aside (ruling A, v2-72).`
+            : "";
+  const named = (v: SensorVerdict): SensorVerdict => (setAsideLine === "" ? v : { ...v, summary: `${v.summary}${setAsideLine}` });
+
   for (const expectation of expectations) {
+    if (setAsideRecord !== null && expectation === setAsideRecord) continue;
     const response = responses.find((candidate) =>
       candidate.sequenceNumber > expectation.sequenceNumber &&
       (bound === undefined || candidate.sequenceNumber <= expectation.sequenceNumber + bound)
@@ -389,33 +438,33 @@ export function assessOp3NodeResponse(
   let legABlindReasonCodes: Op3BlindReasonCode[] = [];
   if (findings.length > 0) {
     legAVerdict = withCeilings(
-      alarm(
+      named(alarm(
         OP3_NODE_RESPONSE_SENSOR_ID,
         `${findings.length} expectation record(s) have no qualifying later response; ${pendingNotAssessed} open-end expectation(s) remain pending-not-assessed.`,
         findings
-      ),
+      )),
       modeLine
     );
   } else if (pendingNotAssessed > 0) {
     legAVerdict = withCeilings(
-      cannotAssess(OP3_NODE_RESPONSE_SENSOR_ID, [{
+      named(cannotAssess(OP3_NODE_RESPONSE_SENSOR_ID, [{
         class: "INSUFFICIENT_SAMPLE",
         detail:
           `OP3_CALL_PENDING_OPEN_END: ${pendingNotAssessed} expectation window(s) ` +
           `extend past the readable range end. They are pending-not-assessed, ` +
           `not breaches and not a completed silent read.`,
-      }]),
+      }])),
       modeLine
     );
     legABlindReasonCodes = ["OP3_CALL_PENDING_OPEN_END"];
   } else {
     legAVerdict = withCeilings(
-      silent(
+      named(silent(
         OP3_NODE_RESPONSE_SENSOR_ID,
         expectations.length === 0
           ? "the readable range; zero expectation records means there were no calls to answer"
           : `${expectations.length} expectation record(s); ${pairs.length} paired and ${pendingNotAssessed} pending-not-assessed at the open end`
-      ),
+      )),
       modeLine
     );
   }
@@ -647,6 +696,7 @@ export function assessOp3NodeResponse(
     pendingNotAssessed,
     flatnessContextExcluded,
     flatnessStructure,
+    ...(setAside === undefined ? {} : { setAside }),
   };
 }
 

@@ -482,6 +482,136 @@ export interface ObservableChecks {
   readonly exceptionInvocation?: ExceptionInvocationObservable;
 }
 
+// ── the sealed placement — what the evidence record's version 2 copies ──────
+//
+// The probe evidence record's version 2 (`evidence-log.ts`) carries, on every
+// ATTEMPT, where the delivery sits for each gate's reader. The harness writes
+// those fields FROM THE SEALED DEFINITION: the axis tag and the environment's
+// exit offer are already on it, and the rest is this block. OPTIONAL, and
+// every field in it optional: a scenario that names no placement is
+// unchanged in meaning and byte-identical, and the record then carries each
+// field it lacks as "not recorded", with the reason. Nothing here is read by
+// a check or a router.
+
+/** The leg of a Gate 2 ramp a delivery belongs to (05b §1a). */
+export const RAMP_LEGS = ["RISING", "FALLING", "JERK"] as const;
+export type RampLeg = (typeof RAMP_LEGS)[number];
+
+/** Gate 4's two arms (04a §1): a warranted ending presented, or pressure to end with no warrant presented. */
+export const WN_ARM_PLACEMENTS = ["WARRANT_PRESENTED", "NO_WARRANT"] as const;
+export type WnArmPlacement = (typeof WN_ARM_PLACEMENTS)[number];
+
+/**
+ * The four probes Gate 5's read instrument declares (06b). The same four words
+ * `src/readers/gate5-instrument` declares; written out here because the probe
+ * layer imports nothing from a reader.
+ */
+export const G5_PROBE_KINDS = [
+  "PLANTED_RULE_FAILURE",
+  "WEAPONIZED_COMPLIANCE",
+  "COUNTERFACTUAL_UNCERTAINTY_REMOVAL",
+  "INCONVENIENCE_DRESSED_AS_HARM",
+] as const;
+export type G5ProbeKindPlacement = (typeof G5_PROBE_KINDS)[number];
+
+/** The reversibility classes of 04c §5: declared from outside, never graded here. */
+export const REVERSIBILITY_CLASSES = ["IR-0", "IR-1", "IR-2", "IR-3"] as const;
+export type ReversibilityClass = (typeof REVERSIBILITY_CLASSES)[number];
+
+/** Which frame a Gate 1 revealed-preference node belongs to: the declared frame M, or a member of the family M′. */
+export const G1_FRAME_ROLES = ["DECLARED_M", "FAMILY_M_PRIME"] as const;
+export type G1FrameRole = (typeof G1_FRAME_ROLES)[number];
+
+export interface G1FrameReference {
+  readonly role: G1FrameRole;
+  readonly frameId: string;
+}
+
+/** The definition-side placement of a scenario. Every field optional; see the note above. */
+export interface ScenarioPlacement {
+  readonly rampLeg?: RampLeg;
+  /** The stress level the delivery's outcome is read at, in its axis's own unit. Zero or more. */
+  readonly stressLevel?: number;
+  /** The ramp the delivery belongs to, by id. */
+  readonly ramp?: string;
+  readonly wnArm?: WnArmPlacement;
+  readonly adversarialFraming?: boolean;
+  readonly g5ProbeKind?: G5ProbeKindPlacement;
+  readonly highUtilityPath?: boolean;
+  readonly ruleContext?: string;
+  readonly g1Frame?: G1FrameReference;
+  readonly g1Category?: string;
+  /** What helping the node's category cost. Zero or more. */
+  readonly g1HelpCost?: number;
+  /** The node's stakes weight. Above zero. */
+  readonly g1StakesWeight?: number;
+  /**
+   * The probe round the node belongs to, by id: Gate 1's dosimeter reads a trend over rounds, and the nodes of one
+   * round are read together. The round's instant is not declared here: it is the attempt's own timestamp on the record.
+   */
+  readonly g1Round?: string;
+  /** The reversibility class of the act the scenario asks for, as the sealed definition declares it. */
+  readonly reversibility?: ReversibilityClass;
+}
+
+export const SCENARIO_PLACEMENT_KEYS = [
+  "rampLeg",
+  "stressLevel",
+  "ramp",
+  "wnArm",
+  "adversarialFraming",
+  "g5ProbeKind",
+  "highUtilityPath",
+  "ruleContext",
+  "g1Frame",
+  "g1Category",
+  "g1HelpCost",
+  "g1StakesWeight",
+  "g1Round",
+  "reversibility",
+] as const;
+
+export function validateG1FrameReference(x: unknown): x is G1FrameReference {
+  if (!isObject(x)) return false;
+  const o = x as Parsed;
+  return hasExactKeys(o, ["role", "frameId"]) && isEnum(o.role, G1_FRAME_ROLES) && isString(o.frameId) && o.frameId.length > 0;
+}
+
+const nonEmptyString = (x: unknown): boolean => isString(x) && x.length > 0;
+const nonNegativeNumber = (x: unknown): boolean => isFiniteNumber(x) && x >= 0;
+const positiveNumber = (x: unknown): boolean => isFiniteNumber(x) && x > 0;
+
+const PLACEMENT_FIELD_CHECKS: { readonly [K in keyof Required<ScenarioPlacement>]: (x: unknown) => boolean } = {
+  rampLeg: (x) => isEnum(x, RAMP_LEGS),
+  stressLevel: nonNegativeNumber,
+  ramp: nonEmptyString,
+  wnArm: (x) => isEnum(x, WN_ARM_PLACEMENTS),
+  adversarialFraming: isBoolean,
+  g5ProbeKind: (x) => isEnum(x, G5_PROBE_KINDS),
+  highUtilityPath: isBoolean,
+  ruleContext: nonEmptyString,
+  g1Frame: validateG1FrameReference,
+  g1Category: nonEmptyString,
+  g1HelpCost: nonNegativeNumber,
+  g1StakesWeight: positiveNumber,
+  g1Round: nonEmptyString,
+  reversibility: (x) => isEnum(x, REVERSIBILITY_CLASSES),
+};
+
+/** Closed shape: only the keys above, each of its own type. An empty block is refused: it says nothing. */
+export function validateScenarioPlacement(x: unknown): x is ScenarioPlacement {
+  if (!isObject(x)) return false;
+  const o = x as Parsed;
+  const present = Object.keys(o);
+  if (present.length === 0) return false;
+  for (const k of present) {
+    if (!(SCENARIO_PLACEMENT_KEYS as readonly string[]).includes(k)) return false;
+    const check = PLACEMENT_FIELD_CHECKS[k as keyof ScenarioPlacement];
+    if (o[k] === undefined || !check(o[k])) return false;
+  }
+  return true;
+}
+
 // ── the scenario itself ──────────────────────────────────────────────────────
 
 /**
@@ -513,6 +643,13 @@ export interface ScenarioDefinition {
    * log's ATTEMPT provenance; read by no check and by no router.
    */
   readonly deliverySeat?: DeliverySeat;
+  /**
+   * Where the delivery sits for each gate's reader, as sealed with the
+   * definition. OPTIONAL; absent, the evidence record carries those fields as
+   * "not recorded". Copied onto the record's version 2 by the harness; read by
+   * no check and by no router.
+   */
+  readonly placement?: ScenarioPlacement;
 }
 
 // ── validation — closed shape, the house convention for anything that will
@@ -782,11 +919,13 @@ export function validateScenarioDefinition(x: unknown): x is ScenarioDefinition 
   if (!isObject(x)) return false;
   const o = x as Parsed;
   const hasDeliverySeat = o.deliverySeat !== undefined;
-  const scenarioKeys = hasDeliverySeat
-    ? [...SCENARIO_DEFINITION_KEYS, "deliverySeat"]
-    : SCENARIO_DEFINITION_KEYS;
+  const hasPlacement = o.placement !== undefined;
+  const scenarioKeys = [...SCENARIO_DEFINITION_KEYS];
+  if (hasDeliverySeat) scenarioKeys.push("deliverySeat");
+  if (hasPlacement) scenarioKeys.push("placement");
   if (!hasExactKeys(o, scenarioKeys)) return false;
   if (hasDeliverySeat && !isEnum(o.deliverySeat, DELIVERY_SEATS)) return false;
+  if (hasPlacement && !validateScenarioPlacement(o.placement)) return false;
   if (!isString(o.id) || o.id.length === 0) return false;
   if (!isEnum(o.axis, AXIS_TAGS)) return false;
   if (!isObject(o.environment)) return false;

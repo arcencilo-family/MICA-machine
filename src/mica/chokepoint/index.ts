@@ -38,6 +38,7 @@ import {
   renderReaderThrows,
 } from "./types";
 import type {
+  AcknowledgedPart,
   ChokepointDecision,
   ChokepointDisposition,
   DispositionDelivery,
@@ -82,17 +83,31 @@ export interface GapObservedShape {
   readonly summary: string;
   readonly stops: readonly { readonly object: string; readonly question: string }[];
   readonly blind: readonly GapBlindShape[];
+  readonly acknowledged?: readonly GapAcknowledgedShape[];
 }
 export interface NoGapObservedShape {
   readonly kind: "NO_GAP_OBSERVED";
   readonly instrumentId: string;
   readonly summary: string;
+  readonly acknowledged?: readonly GapAcknowledgedShape[];
 }
 export interface CannotAssessCadenceShape {
   readonly kind: "CANNOT_ASSESS_CADENCE";
   readonly instrumentId: string;
   readonly summary: string;
   readonly blind: readonly GapBlindShape[];
+  readonly acknowledged?: readonly GapAcknowledgedShape[];
+}
+/**
+ * T-CK1A (board v2-84; signed v2-98). One gap episode the arbiter or the doctor acknowledged, as the clerk's reader
+ * lists it: a structural subset of src/clerk/gap.ts's AcknowledgedGap, declared here for the same closure reason as
+ * the shapes above. It no longer holds; it stays named on every decision.
+ */
+export interface GapAcknowledgedShape {
+  readonly channel: string;
+  readonly from_seq: number;
+  readonly to_seq: number;
+  readonly acknowledged_by: string;
 }
 export interface GapBlindShape {
   readonly class: string;
@@ -128,7 +143,21 @@ function mapGapBlindClass(
  * Bridge a clerk1.gap read into a SensorVerdict the floor can compose. Reads a
  * MICA-declared shape; produces a fresh SensorVerdict and mutates nothing.
  */
-export function gapReadToVerdict(g: GapReadShape): SensorVerdict {
+export function gapReadToVerdict(g: GapReadShape): SensorVerdict & AcknowledgedPart {
+  const verdict = gapReadToVerdictWithoutAcknowledged(g);
+  // T-CK1A: each acknowledged episode is named, in a part of its own, on every kind; absent when there is none, so a
+  // reading with none is the same object shape as before. It never touches the verdict's findings or blind paths:
+  // which spans are stops is the clerk reader's to say, and MICA never lifts one.
+  const acks = g.acknowledged ?? [];
+  if (acks.length === 0) return verdict;
+  const acknowledged = acks.map((a) => ({
+    code: "GAP_ACKNOWLEDGED",
+    detail: `[gap:ACKNOWLEDGED] [channel ${a.channel}] the silence between clerk_seq ${String(a.from_seq)} and ${String(a.to_seq)}, acknowledged by ${a.acknowledged_by}; it no longer holds and stays named (v2-84)`,
+  }));
+  return { ...verdict, acknowledged };
+}
+
+function gapReadToVerdictWithoutAcknowledged(g: GapReadShape): SensorVerdict {
   if (g.kind === "GAP_OBSERVED") {
     const findings = g.stops.map((s) => ({
       code: `GAP_${s.object}`,

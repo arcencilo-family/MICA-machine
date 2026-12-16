@@ -1,0 +1,30 @@
+{
+  "schema": "mica-core-door/ticket/1",
+  "id": "T-CK1A-gap-acknowledged-on-decision",
+  "opens": [
+    "src/mica/chokepoint/index.ts",
+    "src/mica/chokepoint/types.ts",
+    "src/mica/chokepoint/chokepoint.test.ts"
+  ],
+  "defect": {
+    "summary": "AN ACKNOWLEDGED GAP DOES NOT REACH THE DECISION: with T-CK1 (tck1-clerk, bcd6018) the clerk's gap reader stops counting an acknowledged span as a stop and lists it under `acknowledged`, but gapReadToVerdict (index.ts:131-168) reads stops and blind only and maps NO_GAP_OBSERVED to SILENT with its summary alone, and decideChokepoint (types.ts:550) keeps findings from ALARM verdicts and blind paths from CANNOT_ASSESS ones only (:585-590), and no summary. So an act decided after an acknowledgment reads clerk1.gap=SILENT with nothing on the decision saying a gap was there and who lifted it: a reading cleaner than the record behind it.",
+    "ground": "Board v2-84 (the arbiter: an acknowledged gap no longer holds, but stays in the reading, counted and named, on every decision; the verdict mapping under src/mica/ takes a door ticket). Draft: reports/V3-ticket-drafts.md, section T-CK1A, as read and accepted at v2-95 and v2-97 (drafts a0860041...). FIX: the three gap shapes gain an optional `acknowledged` (channel, from_seq, to_seq, acknowledged_by); gapReadToVerdict turns each into one finding GAP_ACKNOWLEDGED in a part of its own on all three kinds, the field absent when there is none; decideChokepoint collects them, in wiring order, into ChokepointDecision.acknowledged (always present, [] when none) and, only when non-empty, appends one sentence to rationale: ACKNOWLEDGED, NOT HOLDING (v2-84). findings, blindPaths, floorKind, disposition and executeRaw are computed exactly as before and never read `acknowledged`."
+  },
+  "expiresAt": "2026-12-03T18:00:00Z",
+  "arbiter": {
+    "word": "Signed by the arbiter, recorded by the audit, 2026-11-26 (board v2-98), on the draft in reports/V3-ticket-drafts.md a0860041... as read and accepted at v2-95 and v2-97. Signed with the audit's recommendation on the two open questions, both answered no: no structured field in the decision record (rationale carries and hashes it), and src/mica/types.ts stays closed. The signature allows the build seat to write this JSON and build the ticket tests-first on a branch of its own; it does not allow laying it on the box, which is a separate act of the arbiter's, not before the clerk1.gap 24h read and the grant act after it (v2-92). T-CK1A lands with T-CK1, never alone (v2-84, v2-88). The build seat wrote these words; the authority is the signature they cite. expiresAt is the seat's fill, one week, as earlier tickets.",
+    "date": "2026-11-26"
+  },
+  "conditions": [
+    "1. TESTS FIRST: CK1A-1 to CK1A-4 and CK1A-7 to CK1A-9 red at the base; CK1A-5 and CK1A-6 green at the base and after.",
+    "2. With no acknowledged entry, every verdict is byte-identical to the base, and every existing field of every decision is byte-identical to the base; the new field `acknowledged` reads [] (CK1A-5).",
+    "3. An acknowledged gap never enters findings, blindPaths or the composition of the floor; it never lowers or raises a disposition (CK1A-6).",
+    "4. MICA renders what the clerk reader gives; it never removes a stop: a span both a stop and acknowledged stays a stop (ALARM) and is also named (CK1A-7).",
+    "5. No grant is read, written or changed; no reader other than clerk1.gap changes.",
+    "6. No other file under src/mica/ moves; src/mica/types.ts stays closed. A change found to need one is a stop and a report, not a widening.",
+    "7. No structured field in the decision record: DECISION_FORMAT_2_KEYS is unchanged; the record carries the acknowledged gaps through rationale.",
+    "8. The core inventory is re-pinned only after the audit's check, as at v2-58.",
+    "9. WHAT MOVES (CENSUS against TCK1-machine-suite-bcd6018-20261125T235044Z): src/mica/chokepoint/chokepoint.test.ts 91 passed -> 99; the new src/glue/gap-ack-decision.test.ts absent -> passed. Any other file differing is named, not assumed. No ceiling moves."
+  ],
+  "base": "bcd6018899f188753824a61d0512b34c52a0bfce"
+}

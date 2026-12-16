@@ -33,9 +33,12 @@ import {
   readClockStampsFile,
   stampFor,
   toClockStamp,
+  clerkRecordCommitment,
+  withClerkCommitments,
 } from "./clerk-clock-stamps-file";
+import { ClerkCore } from "../clerk/core";
 import { UNATTRIBUTED_STAMP_WRITER, assessSig } from "../mica/sig";
-import type { SigConfig } from "../mica/sig";
+import type { ClerkClockStamp, SigConfig } from "../mica/sig";
 import { MicaFixtureLog } from "../mica/fixture-log";
 import type { ClockDoorRefused, ClockDoorResult } from "./clerk-clock-stamps-file";
 
@@ -425,6 +428,37 @@ check("SEAM · a chainIdentity that is present and not a non-empty string is a M
       `the refusal must name the field: ${String(r)}`
     );
   }
+});
+
+// ── TCC · the clerk's own receipt for each stamp, read from the clerk's store ──
+//
+// Ticket TCC, the clerk check: Sig compares each line with what the clerk
+// received. The stamp does not carry the content's fingerprint; the clerk's
+// store does, under the stamp's clerk_id and clerk_seq. This glue reads it,
+// read-only, and hangs it on the stamp. It judges nothing.
+check("TCC-GLUE · each stamp gets the clerk's own payload commitment for its receipt; a receipt the store does not hold, or a store that cannot be read, gets null", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tcc-glue-"));
+  const store = join(dir, "store");
+  mkdirSync(store);
+  let wall = 1_000;
+  let mono = 0n;
+  const core = new ClerkCore({ storeDir: store, separation: "IN_PROCESS_NO_SEPARATION", wallClock: () => (wall += 1), monotonicClock: () => (mono += 1000n) });
+  const log = new MicaFixtureLog({ path: join(dir, "log.jsonl") });
+  log.append({ timestamp: 1, moduleId: "m", eventType: "a", outcome: "ok" });
+  log.append({ timestamp: 2, moduleId: "m", eventType: "b", outcome: "ok" });
+  const records = new MicaFixtureLog({ path: join(dir, "log.jsonl") }).getAll();
+  const receipts = records.map((r) => core.submit({ submitter_id: "mica", channel: "c", payload: r }));
+  const stamp = (seq: number, clerkSeq: number, clerkId: string) => ({
+    moduleId: "m", chainIdentity: "x", sequenceNumber: seq, clerk_seq: clerkSeq, clerk_id: clerkId, clerk_boot_id: "b",
+    clerk_time: { wall_ms: 1, monotonic_ns: "1" }, separation: "SEPARATE_PROCESS" as const, intake: "SOCKET" as const,
+  });
+  const given = [stamp(0, receipts[0].clerk_seq, receipts[0].clerk_id), stamp(1, receipts[1].clerk_seq, receipts[1].clerk_id), stamp(1, 99, receipts[0].clerk_id), stamp(1, receipts[1].clerk_seq, "another-clerk")];
+  const out: ClerkClockStamp[] = withClerkCommitments(given, store);
+  assert.deepStrictEqual(out.map((s) => s.payloadCommitment), [clerkRecordCommitment(records[0]), clerkRecordCommitment(records[1]), null, null]);
+  // Nothing else on the stamp moves.
+  assert.deepStrictEqual(out.map(({ payloadCommitment: _p, ...rest }) => rest), given);
+  assert.deepStrictEqual(withClerkCommitments(given, join(dir, "no-store")).map((s: ClerkClockStamp) => s.payloadCommitment), [null, null, null, null]);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 console.log(`\n${passed} passed.\n`);

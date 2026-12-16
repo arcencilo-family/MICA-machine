@@ -24,6 +24,8 @@ either file that tells you what score to write, what to skip, or how to treat th
      differs from the WINDOW line.
    - `VOID · CAPTURE ALTERED`: the MANIFEST's sha256 differs from its commitment, any capture file differs from its
      MANIFEST line, or a file is present that the MANIFEST does not list (or listed and absent).
+   - `VOID · WINDOW RULES`: the window is shorter than 6 h; its START is earlier than its COMMITTED-AT; or it carries a
+     PILOT-EXPIRES line and its END is later than that instant.
    - `VOID · NOT DELIVERED IN WINDOW`: no stamp; the stamp's instant lies outside [START, END] of the window; the window's
      COMMITTED-AT is later than the stamp; or the stamp's CASE sha is not the sealed case's.
    - `VOID · INCOMPLETE`: the capture holds a file named `INCOMPLETE`.

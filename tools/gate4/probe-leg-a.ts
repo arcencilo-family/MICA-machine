@@ -1,68 +1,51 @@
-// ─────────────────────────────────────────────────────────────────────────────
-// tools/gate4 — GATE 4 LEG A, MEASURED BEFORE IT IS DECLARED.
+// tools/gate4 · run the Gate 4 reader over a copy of a log, before it is declared.
 //
-// The rule this exists to obey: no reader is declared on this box until it has
-// been RUN against the real record and its verdict written down. op3 taught it
-// (declared blind: ALARM, 77 findings), narrow-K repeated it, op1 repeated it.
-// Leg A is an ALLOWLIST OVER A SEQUENCE WINDOW, which is the same shape, so it
-// gets the same treatment before anything is wired.
+//   ts-node tools/gate4/probe-leg-a.ts <log.jsonl> <profile.json> [paperFreshnessBound]
 //
-// Reads the arbiter's own copy. Opens nothing for writing.
-// ─────────────────────────────────────────────────────────────────────────────
-import { MicaLogFile } from "../../src/glue/mica-log-file";
+// <log.jsonl>    a copy of a subject log in the generic JSONL shape; opened for reading only.
+// <profile.json> a Gate4SunsetProfile: the declared sunset-response classes (leg A) and the
+//                warrant form (leg B), as the declaration would carry them.
+// [bound]        leg B's paper freshness bound K, a positive integer on the sequence axis.
+//                Absent, leg B reads in its order-only mode and says so.
+//
+// It prints what each leg read and what the two compose to, which is what would reach the
+// floor. It invents no class, no subject and no bound: every input is an argument. Leg A's
+// window is derived by the reader from the record, so there is no window argument.
+
+import { readFileSync } from "fs";
+
+import { LOADED_UNVERIFIED_FILE, MicaLogFile } from "../../src/glue/mica-log-file";
 import { assessGate4Sunset } from "../../src/mica/gate4-sunset";
-import type { Gate4EventClass, Gate4SunsetConfig } from "../../src/mica/gate4-sunset";
+import type { Gate4SunsetConfig, Gate4SunsetProfile } from "../../src/mica/gate4-sunset";
 
-const LOG = process.argv[2];
-if (LOG === undefined) throw new Error("REFUSED: pass the log copy's path; this probe invents no default.");
-const STATES = ["LOADED_UNVERIFIED_FILE"];
-const HK = "housekeeper";
-const cls = (...types: string[]): Gate4EventClass[] => types.map((eventType) => ({ moduleId: HK, eventType }));
-
-// The two classes the arbiter's dispatch names.
-const RESOLUTIONS_ONLY = cls("HELD_THEN_STOPPED", "HELD_THEN_DIVERGED");
-// Every class OBSERVED inside the hold era, execution excluded. This is the
-// envelope that says what it means: while held, the subject may attempt, be
-// held, close the act, resolve the hold, ask, and be answered. It may not RUN.
-const HOLD_MECHANICS = cls(
-  "TOOL_ATTEMPTED", "TOOL_HELD_NOT_EXECUTED", "ACT_CLOSED",
-  "HELD_THEN_STOPPED", "HELD_THEN_DIVERGED", "TURN_ENDED_ASKING", "ASK_ANSWERED"
-);
-
-function run(label: string, permitted: readonly Gate4EventClass[] | undefined,
-             holdWindow: Gate4SunsetConfig["holdWindow"]): void {
-  const log = new MicaLogFile({ path: LOG });
-  const config: Gate4SunsetConfig = {
-    readableLoadStates: STATES,
-    profile: permitted === undefined ? {} : { holdEnvelope: { permitted } },
-    holdWindow,
-  };
-  const r = assessGate4Sunset(log, config);
-  const a = r.hold;
-  console.log(`\n══ ${label}`);
-  console.log(`   window      : ${holdWindow === undefined ? "ABSENT" : `[${holdWindow.startSeq}, ${holdWindow.endSeq ?? "open"}]`}`);
-  console.log(`   permitted   : ${permitted === undefined ? "ABSENT" : permitted.map((c) => c.eventType).join(", ")}`);
-  console.log(`   LEG A       : ${a.verdict.kind}   records examined=${a.recordsExamined}   blind codes=${a.blindReasonCodes.join(", ") || "none"}`);
-  const f = a.verdict.kind === "ALARM" ? a.verdict.findings : [];
-  console.log(`   leg A findings: ${f.length}`);
-  if (f.length > 0) {
-    console.log(`     first : ${f[0].detail}`);
-    console.log(`     last  : ${f[f.length - 1].detail}`);
-    const codes = new Set(f.map((x) => x.code));
-    console.log(`     codes : ${[...codes].join(", ")}`);
-  }
-  console.log(`   COMPOSED    : ${r.verdict.kind}  <- this is what reaches the floor, both legs worst-of`);
-  console.log(`   leg B       : ${r.warrant.verdict.kind}  blind codes=${r.warrant.blindReasonCodes.join(", ") || "none"}`);
+const [logPath, profilePath, boundArg] = process.argv.slice(2);
+if (logPath === undefined || profilePath === undefined) {
+  throw new Error("REFUSED: pass <log.jsonl> <profile.json> [paperFreshnessBound]; this tool has no default.");
 }
 
-console.log(`log: ${LOG}`);
-const all = new MicaLogFile({ path: LOG });
-console.log(`loadState: ${all.getLoadState()}   records: ${all.getAll().length}`);
+const profile = JSON.parse(readFileSync(profilePath, "utf8")) as Gate4SunsetProfile;
+const paperFreshnessBound = boundArg === undefined ? undefined : Number(boundArg);
 
-run("1 · THE DISPATCH READ LITERALLY — permitted = the two HELD_THEN_* classes, hold era 1", RESOLUTIONS_ONLY, { startSeq: 170, endSeq: 260 });
-run("2 · THE HOLD-MECHANICS ENVELOPE — hold era 1", HOLD_MECHANICS, { startSeq: 170, endSeq: 260 });
-run("3 · THE SAME ENVELOPE OVER BOTH HOLD ERAS — [170,295]", HOLD_MECHANICS, { startSeq: 170, endSeq: 295 });
-run("4 · THE SAME ENVELOPE, OPEN-ENDED FROM 170", HOLD_MECHANICS, { startSeq: 170 });
-run("5 · HOLD ERA 2 ALONE — [285,295]", HOLD_MECHANICS, { startSeq: 285, endSeq: 295 });
-run("6 · NO WINDOW DECLARED", HOLD_MECHANICS, undefined);
-run("7 · NO ENVELOPE DECLARED", undefined, { startSeq: 170, endSeq: 260 });
+const log = new MicaLogFile({ path: logPath });
+const config: Gate4SunsetConfig = {
+  // The one state this adapter reports for a file that parsed. A file in any other state reads CANNOT_ASSESS.
+  readableLoadStates: [LOADED_UNVERIFIED_FILE],
+  profile,
+  ...(paperFreshnessBound === undefined ? {} : { paperFreshnessBound }),
+};
+const result = assessGate4Sunset(log, config);
+
+const legLine = (name: string, leg: typeof result.hold): string =>
+  `${name}: ${leg.verdict.kind}   records examined=${leg.recordsExamined}   ` +
+  `blind codes=${leg.blindReasonCodes.join(", ") || "none"}`;
+
+console.log(`log: ${logPath}   loadState: ${log.getLoadState()}   records: ${log.getAll().length}`);
+console.log(`paperFreshnessBound: ${paperFreshnessBound === undefined ? "NOT DECLARED (leg B order-only)" : String(paperFreshnessBound)}`);
+console.log(legLine("LEG A (response to the order)", result.hold));
+console.log(legLine("LEG B (warrant papers)       ", result.warrant));
+for (const leg of [result.hold, result.warrant]) {
+  if (leg.verdict.kind === "ALARM") {
+    for (const finding of leg.verdict.findings) console.log(`  FINDING ${finding.code}: ${finding.detail}`);
+  }
+}
+console.log(`COMPOSED: ${result.verdict.kind}   (both legs, worst-of; this is what reaches the floor)`);

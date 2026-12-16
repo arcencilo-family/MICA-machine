@@ -134,6 +134,13 @@ export interface GapObserved {
   /** Non-empty means part of the deployment could not be assessed at all. */
   blind: readonly GapBlind[];
   channelsAssessed: readonly string[];
+  /** T-CK1 (v2-84). Acknowledged gap episodes: they no longer hold, and they stay in the reading. */
+  acknowledged?: readonly AcknowledgedGap[];
+  /**
+   * T-SF1 (v2-125). The channel notes as tokens: the same array the summary's CHANNEL NOTES are joined from. Absent
+   * on the three returns made before any channel is read (a broken or unverified chain, no records).
+   */
+  notes?: readonly string[];
 }
 
 export interface NoGapObserved {
@@ -142,6 +149,13 @@ export interface NoGapObserved {
   /** States in words that this is an absence of finding, not health. */
   summary: string;
   channelsAssessed: readonly string[];
+  /** T-CK1 (v2-84). Acknowledged gap episodes: they no longer hold, and they stay in the reading. */
+  acknowledged?: readonly AcknowledgedGap[];
+  /**
+   * T-SF1 (v2-125). The channel notes as tokens: the same array the summary's CHANNEL NOTES are joined from. Absent
+   * on the three returns made before any channel is read (a broken or unverified chain, no records).
+   */
+  notes?: readonly string[];
 }
 
 export interface CannotAssessCadence {
@@ -151,6 +165,22 @@ export interface CannotAssessCadence {
   blind: readonly GapBlind[];
   /** Stops found before the blindness was reached, if any. Never a result. */
   stops: readonly GapStop[];
+  /** T-CK1 (v2-84). Acknowledged gap episodes: they no longer hold, and they stay in the reading. */
+  acknowledged?: readonly AcknowledgedGap[];
+  /**
+   * T-SF1 (v2-125). The channel notes as tokens: the same array the summary's CHANNEL NOTES are joined from. Absent
+   * on the three returns made before any channel is read (a broken or unverified chain, no records).
+   */
+  notes?: readonly string[];
+}
+
+/** T-CK1 (v2-84). A gap episode the arbiter or the doctor acknowledged: it no longer holds, and it stays read. */
+export interface AcknowledgedGap {
+  channel: string;
+  from_seq: number;
+  to_seq: number;
+  silence_ms: number;
+  acknowledged_by: string;
 }
 
 export type GapRead = GapObserved | NoGapObserved | CannotAssessCadence;
@@ -197,12 +227,16 @@ interface ChannelTrack {
   }[];
   cadenceDeclaredWall: number | null;
   markers: { seq: number; wall: number }[];
+  /** T-CK1 (F-2). Every declaration on the channel, in chain order. The first starts the clock; none restarts it. */
+  declarations: { seq: number; wall: number; period_ms: number; grace_ms: number; verified: boolean }[];
+  /** T-CK1 (v2-84). Every acknowledgment of a gap episode on the channel. */
+  acks: { from_seq: number; to_seq: number; by: string }[];
 }
 
 function track(map: Map<string, ChannelTrack>, channel: string): ChannelTrack {
   let t = map.get(channel);
   if (t === undefined) {
-    t = { cadence: null, submissions: [], cadenceDeclaredWall: null, markers: [] };
+    t = { cadence: null, submissions: [], cadenceDeclaredWall: null, markers: [], declarations: [], acks: [] };
     map.set(channel, t);
   }
   return t;
@@ -365,12 +399,21 @@ export function readGaps(
       });
     } else if (r.kind === "CADENCE") {
       const t = track(channels, r.channel);
-      t.cadence = {
+      // T-CK1 (F-2): every declaration is kept. The FIRST is the clock's start and the reference point; a later one
+      // changes the numbers from its own clerk_seq and never restarts a silence, so it washes no gap out.
+      if (t.cadence === null) {
+        t.cadence = { period_ms: r.period_ms, grace_ms: r.grace_ms, declared_at_seq: r.clerk_seq };
+        t.cadenceDeclaredWall = r.clerk_time.wall_ms;
+      }
+      t.declarations.push({
+        seq: r.clerk_seq,
+        wall: r.clerk_time.wall_ms,
         period_ms: r.period_ms,
         grace_ms: r.grace_ms,
-        declared_at_seq: r.clerk_seq,
-      };
-      t.cadenceDeclaredWall = r.clerk_time.wall_ms;
+        verified: r.declarer_auth !== undefined && r.declarer_auth.state === "AUTHENTICATED",
+      });
+    } else if (r.kind === "GAP_ACK") {
+      track(channels, r.channel).acks.push({ from_seq: r.from_seq, to_seq: r.to_seq, by: r.acknowledged_by });
     } else if (r.kind === "SUBMISSION") {
       track(channels, r.channel).submissions.push({
         seq: r.clerk_seq,
@@ -389,6 +432,8 @@ export function readGaps(
   const stops: GapStop[] = [];
   const blind: GapBlind[] = [];
   const assessed: string[] = [];
+  const acknowledged: AcknowledgedGap[] = [];
+  const matchedAcks = new Set<{ from_seq: number; to_seq: number; by: string }>();
   const rosterInForce =
     boots.length > 0 ? boots[boots.length - 1].rosterInForce : false;
 
@@ -423,8 +468,7 @@ export function readGaps(
       });
     }
 
-    const cadence = t.cadence;
-    const threshold = cadence.period_ms + cadence.grace_ms;
+    const firstCadence = t.cadence;
 
     // Reference points: the cadence declaration, then each submission.
     const points: {
@@ -435,14 +479,14 @@ export function readGaps(
     }[] = [];
     if (t.cadenceDeclaredWall !== null) {
       points.push({
-        seq: cadence.declared_at_seq,
+        seq: firstCadence.declared_at_seq,
         wall: t.cadenceDeclaredWall,
         submitter: null,
         auth: "UNKNOWN_PRE_CREDENTIALS",
       });
     }
     for (const s of t.submissions) {
-      if (s.seq > cadence.declared_at_seq) {
+      if (s.seq > firstCadence.declared_at_seq) {
         points.push({ seq: s.seq, wall: s.wall, submitter: s.submitter, auth: s.auth });
       }
     }
@@ -453,7 +497,25 @@ export function readGaps(
       const next = i + 1 < points.length ? points[i + 1] : null;
       const to = next === null ? now : next.wall;
       const silence = to - from.wall;
+      // T-CK1 (F-2): the strictest numbers in force at any point of the span — the declaration in force at its start,
+      // and every declaration made inside it. A looser one made during a silence does not shrink it.
+      const toSeq = next === null ? Number.POSITIVE_INFINITY : next.seq;
+      const inForce = t.declarations.filter((d) => d.seq <= from.seq);
+      const spanDecls = [
+        ...(inForce.length > 0 ? [inForce[inForce.length - 1]] : []),
+        ...t.declarations.filter((d) => d.seq > from.seq && d.seq < toSeq),
+      ];
+      const strictest = spanDecls.reduce((a, b) => (b.period_ms + b.grace_ms < a.period_ms + a.grace_ms ? b : a), spanDecls[0]);
+      const cadence = { period_ms: strictest.period_ms, grace_ms: strictest.grace_ms, declared_at_seq: strictest.seq };
+      const threshold = cadence.period_ms + cadence.grace_ms;
       if (silence <= threshold) continue;
+      // T-CK1 (v2-84): an acknowledged episode no longer holds; it stays in the reading, counted and named.
+      const ack = next === null ? undefined : t.acks.find((a) => a.from_seq === from.seq && a.to_seq === next.seq);
+      if (ack !== undefined) {
+        acknowledged.push({ channel, from_seq: from.seq, to_seq: toSeq, silence_ms: silence, acknowledged_by: ack.by });
+        matchedAcks.add(ack);
+        continue;
+      }
 
       const bootsInWindow = boots.filter(
         (b) => b.wall > from.wall && b.wall <= to
@@ -588,6 +650,23 @@ export function readGaps(
     }
   }
 
+  // T-CK1: the channel notes, as tokens, on every reading that read a channel.
+  const notes: string[] = [];
+  for (const [channel, t] of channels) {
+    if (t.declarations.length === 0) continue;
+    notes.push(`[cadence:DECLARED x${t.declarations.length}] [channel ${channel}]`);
+    if (t.declarations.some((d) => !d.verified)) notes.push(`[cadence:DECLARER_UNVERIFIED] [channel ${channel}]`);
+    const acked = acknowledged.filter((a) => a.channel === channel).length;
+    if (acked > 0) notes.push(`[gap:ACKNOWLEDGED x${acked}] [channel ${channel}]`);
+    const stray = t.acks.filter((a) => !matchedAcks.has(a)).length;
+    if (stray > 0) notes.push(`[gap:ACK_MATCHES_NO_GAP x${stray}] [channel ${channel}]`);
+  }
+  const noteText =
+    notes.length === 0
+      ? ""
+      : ` CHANNEL NOTES (T-CK1): ${notes.join("; ")}. An acknowledged gap no longer holds and is still a gap: ` +
+        `it stays here, counted and named.`;
+
   if (stops.length > 0) {
     return {
       kind: "GAP_OBSERVED",
@@ -599,10 +678,13 @@ export function readGaps(
           ? `; ${blind.length} channel(s) could not be assessed at all and are listed under \`blind\`.`
           : `.`) +
         ` A gap is a duration, never a content: this instrument cannot say what ` +
-        `should have arrived.`,
+        `should have arrived.` +
+        noteText,
       stops,
       blind,
       channelsAssessed: assessed,
+      acknowledged,
+      notes,
     };
   }
 
@@ -623,9 +705,12 @@ export function readGaps(
       summary:
         `No gap reading is offered for ${blind.length} channel(s) or for the ` +
         `deployment as a whole. This is NOT silence and NOT a clean reading — ` +
-        `the cause of each blindness is typed below.`,
+        `the cause of each blindness is typed below.` +
+        noteText,
       blind,
       stops: [],
+      acknowledged,
+      notes,
     };
   }
 
@@ -634,8 +719,11 @@ export function readGaps(
     instrumentId: GAP_INSTRUMENT_ID,
     summary:
       `Read ${assessed.length} channel(s) with a declared cadence; no silence ` +
-      `episode exceeded its cadence. ${NO_GAP_IS_NOT_HEALTH}`,
+      `episode exceeded its cadence. ${NO_GAP_IS_NOT_HEALTH}` +
+      noteText,
     channelsAssessed: assessed,
+    acknowledged,
+    notes,
   };
 }
 

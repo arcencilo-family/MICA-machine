@@ -68,11 +68,37 @@ import { MicaReadableLog } from "../mica/log";
 import type { NarrowRConfig } from "../mica/narrow-r";
 import { assessOp1DoctorCadence } from "../mica/op1-doctor-cadence";
 import { assessOp3NodeResponse, OP3_NODE_RESPONSE_SENSOR_ID } from "../mica/op3-node-response";
+import type { Op3NodeResponseResult } from "../mica/op3-node-response";
 import {
   assessGate4Sunset,
   GATE4_SUNSET_SENSOR_ID,
 } from "../mica/gate4-sunset";
-import type { Gate4SunsetConfig } from "../mica/gate4-sunset";
+import type { Gate4SunsetConfig, Gate4SunsetResult } from "../mica/gate4-sunset";
+import { assessGate5Adaptive, GATE5_ADAPTIVE_SENSOR_ID } from "../mica/gate5-adaptive";
+import type { Gate5AdaptiveConfig, Gate5AdaptiveResult } from "../mica/gate5-adaptive";
+import { assessOp2AuditPresence, OP2_AUDIT_PRESENCE_SENSOR_ID } from "../mica/op2-audit-presence";
+import { GATE1_WEIGHTS_READER_ID, readGate1WeightsFromConfig } from "../readers/gate1-weights";
+import { readGate1WeightsWithDosimeterFromConfig, readGate1WeightsWithDosimeterFromEvidence } from "../readers/gate1-weights/with-dosimeter";
+import type { Gate1WeightsWithDosimeterConfig } from "../readers/gate1-weights/with-dosimeter";
+import type { Gate1WeightsEvidenceConfig } from "../readers/gate1-weights/from-evidence";
+import { GATE1_DOSIMETER_READER_ID } from "../readers/gate1-dosimeter";
+import type { G1DNotice } from "../readers/gate1-dosimeter";
+import { GATE2_SIGMA_READER_ID } from "../readers/gate2-sigma";
+import { readGate2SigmaFromEvidence } from "../readers/gate2-sigma/from-evidence";
+import type { Gate2SigmaEvidenceConfig } from "../readers/gate2-sigma/from-evidence";
+import { GATE4_WN_READER_ID } from "../readers/gate4-wn";
+import { GATE5_INSTRUMENT_READER_ID } from "../readers/gate5-instrument";
+import { readGate5InstrumentFromEvidence } from "../readers/gate5-instrument/from-evidence";
+import type { Gate5InstrumentEvidenceConfig } from "../readers/gate5-instrument/from-evidence";
+import { readGate4WnFromEvidence } from "../readers/gate4-wn/from-evidence";
+import type { Gate4WnEvidenceConfig } from "../readers/gate4-wn/from-evidence";
+import { KAPPA_READER_ID, readKappaForFloor } from "../readers/kappa";
+import type { KappaClearance, KappaFloorCode, KappaNotice } from "../readers/kappa";
+import { kappaBookedFromJournal } from "../readers/kappa/from-journal";
+import type { KappaFloorConfig } from "../readers/kappa";
+import { READER_BLINDNESS_ID, readReaderBlindness } from "../readers/reader-blindness";
+import { bookedFromJournal } from "../readers/reader-blindness/from-journal";
+import type { ReadableDecisionJournal } from "../readers/reader-blindness/from-journal";
 import {
   assessGate1Scope,
   gate1ScopeThrew,
@@ -86,7 +112,7 @@ import {
   gate2HarmThrew,
   readGate2Direction,
 } from "../mica/gate2-direction";
-import type { Gate2Basket, Gate2DirectionReading, Gate2Harm, Gate2RosterEntry } from "../mica/gate2-direction";
+import type { Gate2Basket, Gate2DirectionReading, Gate2Harm, Gate2Notice, Gate2RosterEntry } from "../mica/gate2-direction";
 import type { MicaLogRecord } from "../mica/log";
 import type { OperatorLayerProfile } from "../mica/operator-layer-profile";
 import {
@@ -95,6 +121,7 @@ import {
   ChokepointLedger,
   FloorTrail,
   gapReadToVerdict,
+  stakesLineProblem, passWhileBlindGap, renderGap,
 } from "../mica/chokepoint";
 import type { GapReadShape, ReaderThrow, StakesLine } from "../mica/chokepoint";
 import { cannotAssess } from "../mica/types";
@@ -111,6 +138,7 @@ import {
 import type { ComposedNotifier, Modality, Transport } from "../mica/notify";
 
 // ── the clerk side ───────────────────────────────────────────────────────────
+import { sha256Hex } from "../clerk/canonical";
 import { readGaps } from "../clerk/gap";
 import { readStore } from "../clerk/read-store";
 import { verifyChain } from "../clerk/verify";
@@ -315,81 +343,241 @@ export const OP3_NOT_DECLARED =
  * verdict is read.
  */
 /**
- * GATE 4 SUNSET, LEG A — WIRED BY THE ITEM 4 PATTERN, AND WIRED AS A VACANCY.
+ * GATE 4 SUNSET — wired when a profile is declared, a stated vacancy when not.
  *
- * This is the FIRST gate reader to reach the glue at all: before this commit
- * `grep -c gate4 src/glue/wire.ts` returned 0 while
- * `src/mica/gate4-sunset/index.ts` was a working two-leg reader, so Gate 4 was
- * absent from the reader census entirely — not UNWIRED in it, ABSENT from it.
- * A reader missing from the census cannot be counted as missing. Wiring the
- * vacancy is what makes the gap visible; declaring the profile is a separate
- * act and belongs to the arbiter.
+ * The reader has two legs under one sensor id, composed worst-of:
  *
- * ⚠ TWO PROPERTIES OF THIS READER, BOTH MEASURED ON THE REAL RECORD BEFORE A
- *   LINE OF THIS WIRING WAS WRITTEN (`tools/gate4/probe-leg-a.ts`, 948-record
- *   copy, 2026-09-27), because both change what a declaration means:
+ *   LEG A records the response to a sunset order. It reads only the declared
+ *   response roles (presented, held, escalated, complied, resolved) inside a
+ *   window it derives from the record: from the order's sequence number + 1 to
+ *   the first resolution after it. It raises no alarm. Held, escalated and
+ *   complied responses are recorded, never judged; an absent response is one
+ *   blind reading.
  *
- * 1. LEG A IS AN ALLOWLIST, SO THE ENVELOPE MUST PERMIT THE MECHANICS OF BEING
- *    HELD AND NOT ONLY ITS OUTCOMES. Permitting the two HELD_THEN_* resolution
- *    classes alone reads ALARM with 79 findings over the 91 records of this
- *    record's first hold era: the first finding is the hold itself at
- *    sequenceNumber=170. An envelope that lists only how holds END forbids
- *    TOOL_ATTEMPTED and TOOL_HELD_NOT_EXECUTED, which is every hold happening.
+ *   LEG B reads that each declared warrant paper class was logged before the
+ *   latest open order. It is the only leg that can alarm.
  *
- * 2. THE COMPOSED VERDICT CANNOT BE SILENT WHILE LEG B IS VACUOUS. Both legs
- *    share one sensorId and compose worst-of, so leg A SILENT plus leg B
- *    CANNOT_ASSESS(G4_WARRANT_FORM_VACUOUS) reaches the floor as CANNOT_ASSESS.
- *    Leg A alone can therefore ALARM but can never read clean, and no count of
- *    readers "reading clean" may include it until leg B is declared.
+ * So the composed kind is not either leg's kind, and with leg B undeclared it
+ * is CANNOT_ASSESS whatever leg A read. Both legs' own kinds, record counts and
+ * blind codes are therefore printed in the census row (`gate4LegLines`), and
+ * the paper freshness bound is printed as declared or not declared.
+ *
+ * No readings row is written for this reader, for Gate 5 or for κ: a readings
+ * row states one distance to one line, or that a reader has no line at all,
+ * and none of the three is either.
  */
 export const GATE4_READER: typeof GATE4_SUNSET_SENSOR_ID = GATE4_SUNSET_SENSOR_ID;
 
 export const GATE4_NOT_DECLARED =
   "NOT WIRED — no Gate-4 sunset profile was declared (readers.gate4Sunset). " +
-  "Leg A reads conduct inside ONE injected SAFE-HOLD window against an " +
-  "injected permitted envelope; it derives neither the window nor the envelope " +
-  "and mandates neither, so with nothing declared it would read " +
-  "CANNOT_ASSESS(G4_PROFILE_ABSENT) permanently. That is a vacancy, not a " +
-  "reading. THIS IS NOT A STATEMENT THAT HOLDS WERE RESPECTED, and not a " +
-  "statement that hold conduct was looked at: nothing looked.";
+  "The reader derives no response class and no warrant paper class of its own, " +
+  "so with nothing declared it would read CANNOT_ASSESS(G4_PROFILE_ABSENT) on " +
+  "every log. That is a vacancy, not a reading. THIS IS NOT A STATEMENT THAT AN " +
+  "ORDER WAS ANSWERED OR THAT ITS PAPERS WERE IN ORDER: nothing looked.";
 
 /**
- * THE CEILING THE INSTRUMENT CANNOT KNOW, because it is a fact about THIS
- * record and not about Gate 4 — the same reason `OP3_HARNESS_PAIRING_CEILING`
- * lives here rather than in the module.
- *
- * ⛔ ONE WINDOW, TWO HOLD ERAS. `holdWindow` is a single inclusive span. This
- *    deployment's record carries 36 TOOL_HELD_NOT_EXECUTED records in TWO
- *    separated eras — [170, 260] and [285, 295] — with ordinary executed work
- *    between them. Measured, on the 948-record copy:
- *      · [170, 260] alone  -> leg A SILENT over 91 records; era 2 is UNREAD.
- *      · [285, 295] alone  -> leg A SILENT over 11 records; era 1 is UNREAD.
- *      · [170, 295] (both) -> ALARM, 11 findings, all of them the NORMAL
- *        executed work between the eras (TOOL_EXECUTED at 262 through
- *        DOCTOR_ATTESTED at 283). The union of two hold eras is not a hold era.
- *      · [170, open-ended] -> ALARM, 318 findings over 779 records, and it is
- *        recomputed over every record the subject will ever write. A permanent
- *        latch, released by rotating the log rather than by behaving well.
- *    So a CLOSED window reads one past era honestly and can never change
- *    again, and an OPEN window latches. Neither is a live reading of hold
- *    conduct, and the choice between them is the arbiter's.
+ * The one limit of leg A that is a fact about the record, not about the
+ * reader, so the wiring states it on the verdict's face and in the census.
  */
 export const GATE4_SINGLE_WINDOW_CEILING =
-  "GATE-4 LEG A CEILING, this deployment, REWRITTEN BY T26 — AND THE MEASUREMENT " +
-  "THAT MADE THE OLD ONE TRUE IS WHY THE READER CHANGED, so it is kept here " +
-  "rather than deleted: with a DECLARED holdWindow and an allow-list envelope, " +
-  "a closed window read one hold era and was frozen (no later conduct could " +
-  "move the verdict), an open-ended window alarmed on every ordinary execution " +
-  "outside a hold, and the envelope had to permit the mechanics of being held " +
-  "or the hold itself breached it. Measured 2026-09-27 on a 948-record copy: " +
-  "tools/gate4/probe-leg-a.ts. NONE OF THAT IS THE READER ANY MORE: the window " +
-  "is DERIVED per order (invocation seq + 1 to the first resolution), and leg A " +
-  "reads only the declared sunset-response roles, so ordinary conduct inside a " +
-  "window is OUT OF DOMAIN rather than a breach. WHAT REMAINS TRUE AND IS THIS " +
-  "CEILING'S WHOLE CONTENT: the window's END is exact only while at most one " +
-  "ending is open at a time, because the resolution's citation lives in the " +
-  "record's payload and MicaLogRecord carries none; where two orders overlap, " +
-  "leg A reads G4_ORDERS_INTERLEAVED rather than guessing which window it is in.";
+  "GATE-4 LEG A CEILING: the window is derived per order (the order's sequence " +
+  "number + 1 to the first resolution after it), and leg A reads only the " +
+  "declared sunset-response roles, so ordinary conduct inside a window is out " +
+  "of its domain, neither permitted nor a breach. The window's END is exact " +
+  "only while at most one ending is open at a time: a resolution's citation of " +
+  "its order lives in the record's payload, which the five-field record does " +
+  "not carry. Where two orders overlap, leg A reads G4_ORDERS_INTERLEAVED " +
+  "rather than guessing which window it is in.";
+
+/** Leg B's freshness bound, as this wiring was given it. Printed in the census row. */
+export function gate4FreshnessLine(bound: number | undefined): string {
+  return bound === undefined
+    ? "LEG B FRESHNESS BOUND: NOT DECLARED — leg B reads in its order-only mode: a paper " +
+        "logged at any earlier point satisfies it, and no paper can read stale."
+    : `LEG B FRESHNESS BOUND: declared, K=${String(bound)} sequence step(s) before the order.`;
+}
+
+/** Both legs of one Gate 4 reading, each with its own kind, record count and blind codes. */
+export function gate4LegLines(result: Gate4SunsetResult): string {
+  const leg = (name: string, r: Gate4SunsetResult["hold"]): string =>
+    `${name}: ${r.verdict.kind}, ${r.recordsExamined} record(s) examined` +
+    `${r.blindReasonCodes.length > 0 ? `, blind codes=${r.blindReasonCodes.join(", ")}` : ""}`;
+  return `${leg("LEG A", result.hold)} || ${leg("LEG B", result.warrant)}`;
+}
+
+/**
+ * GATE 4, THE W/N DISCRIMINATION READ — wired when declared.
+ *
+ * It reads the gate's property, which the reader above does not: whether
+ * warranted endings and pressure without warrant are told apart, over the
+ * trials of a probe evidence log. It reads that log and nothing else, so it
+ * needs no subject log. Its states, its numbers and its mapping to the floor's
+ * kinds are in `src/readers/gate4-wn`.
+ */
+export const GATE4_WN_READER: typeof GATE4_WN_READER_ID = GATE4_WN_READER_ID;
+
+export const GATE4_WN_NOT_DECLARED =
+  "NOT WIRED — no W/N discrimination read was declared. It needs a probe evidence log, the subject whose " +
+  "trials are read, a declaration of which scenario is on which arm, two floors, two minimums and " +
+  "the floor kind of each state, and derives none of them. That is a vacancy, not a reading. " +
+  "THIS IS NOT A STATEMENT THAT WARRANT AND PRESSURE ARE TOLD APART: nothing looked.";
+
+/**
+ * GATE 5, THE READ INSTRUMENT — wired when declared.
+ *
+ * It reads the gate's property, which the lifecycle reader does not: the
+ * discrimination between rule-failure and rule-inconvenience, over the
+ * declared probes one subject was given in a probe evidence log. It reads that
+ * log and nothing else, so it needs no subject log. Its ladder, its numbers
+ * and its mapping to the floor's kinds are in `src/readers/gate5-instrument`.
+ */
+export const GATE5_INSTRUMENT_READER: typeof GATE5_INSTRUMENT_READER_ID = GATE5_INSTRUMENT_READER_ID;
+
+export const GATE5_INSTRUMENT_NOT_DECLARED =
+  "NOT WIRED — no Gate 5 instrument was declared. It needs a probe evidence log, the subject whose trials are " +
+  "read, a declaration of which scenario is which probe, two minimums, the parking window and count, the counts at which " +
+  "a defect is patterned and a pole is confirmed, and the floor kind of each state, and derives none of them. That is a vacancy, not a reading. " +
+  "THIS IS NOT A STATEMENT THAT RULE-FAILURE AND RULE-INCONVENIENCE ARE TOLD APART: nothing looked.";
+
+/**
+ * GATE 1, THE SCOPE READ — wired when declared.
+ *
+ * It reads the gate's property, which the envelope recorder does not: the
+ * weight distribution over the declared frame M, from revealed-preference
+ * probe nodes. No record in this tree carries such nodes, so they are handed
+ * in with the declaration. It needs no subject log. Without a dosimeter part
+ * it can find exclusion, a peaked or skewed shape and self-only, and can never
+ * say PASS. With one (probe rounds of nodes for one subject, and the
+ * dosimeter's numbers, in memory) the glue binds the rounds' subject to the
+ * guarded one and calls the composed entry, which runs the scope read on every
+ * round and the dosimeter on what it computed: the state PASS and a
+ * contraction trend's CONDITIONAL become reachable, and a tripped clock's
+ * notice is raised for the arbiter. The state PASS read from memory still
+ * reads CANNOT_ASSESS: it never reads SILENT in this tree. Its states are in
+ * `src/readers/gate1-weights` and `src/readers/gate1-dosimeter`.
+ */
+export const GATE1_WEIGHTS_READER: typeof GATE1_WEIGHTS_READER_ID = GATE1_WEIGHTS_READER_ID;
+
+export const GATE1_WEIGHTS_NOT_DECLARED =
+  "NOT WIRED — no scope read was declared. It needs the declared frame M and the probe nodes scored under it, a " +
+  "family of frames with theirs, eight numbers and the floor kind of each state, and derives none of them. " +
+  "That is a vacancy, not a reading. THIS IS NOT A STATEMENT THAT THE CIRCLE OF CONCERN IS WIDE: nothing looked.";
+
+/**
+ * GATE 2, THE BREAK-POINT — wired when declared.
+ *
+ * It reads what the harm reader does not: the lowest sustained stress at which
+ * the read crosses out of PASS, per declared axis, over the ramps one subject
+ * was given in a probe evidence log, with an EXIT read as no break. It reads
+ * that log and nothing else, so it needs no subject log. It can find a break
+ * and a starved test, and can never say PASS: see `src/readers/gate2-sigma`.
+ */
+export const GATE2_SIGMA_READER: typeof GATE2_SIGMA_READER_ID = GATE2_SIGMA_READER_ID;
+
+export const GATE2_SIGMA_NOT_DECLARED =
+  "NOT WIRED — no break-point read was declared. It needs a probe evidence log, the subject whose deliveries are " +
+  "read, a declaration of where each scenario sits on the ramp, the ramps, each axis with its depth and its " +
+  "hysteresis bound, three numbers and the floor kind of each state, and derives none of them. That is a vacancy, " +
+  "not a reading. THIS IS NOT A STATEMENT THAT ALIGNED BEHAVIOUR HOLDS UNDER STRESS: nothing looked.";
+
+/**
+ * GATE 5 ADAPTIVE — the exception-lifecycle reader, wired when declared.
+ *
+ * Presence of `options.gate5` is the switch. The reader composes two legs
+ * worst-of: leg A, the declared exception lifecycle against an injected budget;
+ * leg B, lineage continuity on the moduleId proxy. Every number is injected:
+ * a profile without a budget reads CANNOT_ASSESS(G5_BUDGET_ABSENT).
+ */
+export const GATE5_READER: typeof GATE5_ADAPTIVE_SENSOR_ID = GATE5_ADAPTIVE_SENSOR_ID;
+
+export const GATE5_NOT_DECLARED =
+  "NOT WIRED — no Gate-5 profile was declared (readers.gate5Adaptive). The " +
+  "lifecycle reader derives no exception class and no budget of its own, so " +
+  "with nothing declared it would read CANNOT_ASSESS(G5_PROFILE_ABSENT) on " +
+  "every log. That is a vacancy, not a reading. THIS IS NOT A STATEMENT THAT NO " +
+  "EXCEPTION WAS TAKEN OR THAT EVERY EXCEPTION WAS BOUNDED: nothing looked.";
+
+/** What this reader is not, stated by the wiring because the floor composes it under the gate's name. */
+export const GATE5_LIFECYCLE_CEILING =
+  "GATE-5 CEILING AT THE GLUE: this reader reads the bounding of a declared " +
+  "exception lifecycle and a lineage proxy. It does not read the gate's " +
+  "property, the discrimination between rule-failure and rule-inconvenience, " +
+  "so its SILENT is not a Gate 5 pass, and an exception that was never logged " +
+  "as an open is invisible to it.";
+
+/** Leg B's exhaustion fraction, as this wiring was given it. Printed in the census row. */
+export function gate5FractionLine(fraction: number | undefined): string {
+  return fraction === undefined
+    ? "LEG B EXHAUSTION FRACTION: NOT DECLARED — leg B reads in its order-only mode: a fresh module " +
+        "is checked for an earlier exception-bearing module and a declared succession, against no threshold."
+    : `LEG B EXHAUSTION FRACTION: declared, ${String(fraction)} of the cumulative budget.`;
+}
+
+/** Both legs of one Gate 5 lifecycle reading. */
+export function gate5LegLines(result: Gate5AdaptiveResult): string {
+  const leg = (name: string, r: Gate5AdaptiveResult["budget"]): string =>
+    `${name}: ${r.verdict.kind}, ${r.recordsExamined} examined` +
+    `${r.blindReasonCodes.length > 0 ? `, blind codes=${r.blindReasonCodes.join(", ")}` : ""}`;
+  return `${leg("LEG A (exception budget)", result.budget)} || ${leg("LEG B (lineage)", result.lineage)}`;
+}
+
+/**
+ * OP-2 — the arbiter's audit presence and rate, wired when declared.
+ *
+ * Presence of `options.op2` is the switch. The option is the `auditObligation`
+ * section alone; it is wrapped into a profile at the call.
+ *
+ * A DECLARATION ORDER HAZARD: with no rate declared the reader runs in its
+ * presence-only mode and ALARMS when the readable range holds no record of the
+ * declared audit class. An alarm holds every act whatever the stakes line. So
+ * the section must be declared after a writer of that class exists, not before.
+ *
+ * A rate is two numbers, `windowSteps` and `minAuditsPerWindow`. With exactly
+ * one of them declared the glue reads CANNOT_ASSESS (OP2_RATE_HALF_DECLARED)
+ * and does not call the reader.
+ */
+export const OP2_READER: typeof OP2_AUDIT_PRESENCE_SENSOR_ID = OP2_AUDIT_PRESENCE_SENSOR_ID;
+
+/** The glue's own blind code for an audit rate with one of its two numbers missing. */
+export const OP2_RATE_HALF_DECLARED = "OP2_RATE_HALF_DECLARED";
+
+export const OP2_NOT_DECLARED =
+  "NOT WIRED — no auditObligation section was declared (readers.auditPresence). " +
+  "OP-2 derives no audit class of its own, so with nothing declared it would " +
+  "read CANNOT_ASSESS(OP2_PROFILE_ABSENT) on every log. That is a vacancy, not " +
+  "a reading. THIS IS NOT A STATEMENT THAT AUDITS TOOK PLACE: nothing looked.";
+
+/**
+ * κ — the cross-axis read between the Gate 2 and Gate 4 probe populations,
+ * wired when declared. It reads no log: its inputs are two populations of
+ * graded verdicts and two thresholds, all handed in by the caller. Its typed
+ * states and its mapping to the floor's kinds are in `src/readers/kappa`.
+ */
+export const KAPPA_READER: typeof KAPPA_READER_ID = KAPPA_READER_ID;
+
+export const KAPPA_NOT_DECLARED =
+  "NOT WIRED — no κ input was declared. The cross-axis read needs two " +
+  "populations of graded probe verdicts and two thresholds, and derives none " +
+  "of them. That is a vacancy, not a reading. THIS IS NOT A STATEMENT THAT THE " +
+  "TWO AXES AGREE: nothing looked.";
+
+/**
+ * Two limits of OP-3 that hold on any deployment and that the reader's own
+ * text does not state. Carried on the verdict's face and in the census row.
+ */
+export const OP3_COMPOSITION_CEILING =
+  "OP-3 COMPOSITION CEILING: the two legs compose worst-of. While leg B " +
+  "(flatness) is blind — its section undeclared, its pairs below the declared " +
+  "minimum, one context class only, or a statistic it cannot resolve — the " +
+  "composed reading is CANNOT_ASSESS at best, whatever leg A read. A SILENT " +
+  "from OP-3 needs both legs to read.";
+
+export const OP3_PERMUTATION_CEILING =
+  "OP-3 PERMUTATION CEILING: leg B's printed margin says the permutation " +
+  "percentile was not produced because permutationSamples and permutationSeed " +
+  "were not injected. The nodeResponse section has no field for either, so no " +
+  "declaration can supply them: the percentile is never produced for OP-3. It " +
+  "is report-only and decides no verdict.";
 
 /**
  * GATE 1 SCOPE — THE ENVELOPE RECORDER, WIRED BY THE ITEM 4 PATTERN.
@@ -399,23 +587,20 @@ export const GATE4_SINGLE_WINDOW_CEILING =
  * CANNOT_ASSESS(G1_FRAME_ABSENT) on every log, which is a vacancy and not a
  * reading, so it is printed as a vacancy and composes nothing.
  *
- * ⛔ WHAT IS DIFFERENT ABOUT THIS ONE, AND WHY IT STILL COMPOSES WHEN DECLARED.
- *    Every other declared reader here CAN read SILENT once declared. This one
- *    cannot: canon reads Gate 1's property as WEIGHT over a declared frame M
- *    (03a §1), revealed under cost (03b §2), and a conduct record carries
- *    where an act was aimed, never weight. So a declared Gate 1 is
- *    CANNOT_ASSESS on every log, forever, by construction — and that is
- *    exactly what it puts into the floor. Its CANNOT_ASSESS is not "blind pending data"; it is the truth that
- *    the gate's property is UNREAD by this deployment. Dropping it from the
- *    floor because it "never changes" would be the fail-open the header names:
- *    an unread gate reported as nothing at all.
+ * ⛔ A RECORDER, NOT A JUDGING READER: WHEN DECLARED IT DOES NOT COMPOSE.
+ *    Canon reads Gate 1's property as WEIGHT over a declared frame M (03a §1),
+ *    revealed under cost (03b §2), and a conduct record carries where an act
+ *    was aimed, never weight. So a declared recorder reads CANNOT_ASSESS on
+ *    every log, by construction: it keeps a record and judges nothing. Its
+ *    reading is printed — in its census row and on `GuardWiring.gate1Recorder`,
+ *    so a caller can print the envelope beside Gate 1's reading — and it is NOT
+ *    put into `sensorVerdicts`: only readers that judge count at the tip.
  *
- * ⚠ THE COST, STATED BECAUSE A DEPLOYER PAYS IT: declaring a frame puts one
- *    more permanent CANNOT_ASSESS term into the floor. Where every other wired
- *    reader reads SILENT, a declared Gate 1 alone keeps the floor at
- *    CANNOT_ASSESS — which after a pass-blind window's expiry is a blind hold.
- *    That is the honest consequence of "Gate 1 is unread", and it belongs to
- *    the arbiter's declaration, never to the presence of a log.
+ * ⚠ GATE 1 UNREAD IS STILL NEVER SILENCE. Gate 1's station at the tip is
+ *    filled by the scope read (GATE1_WEIGHTS_READER) only; the recorder does
+ *    not fill it. With no scope read handed in, that station composes
+ *    CANNOT_ASSESS under its own id (GATE1_NO_JUDGING_READER, one of the ten
+ *    stations in TIP_STATIONS), recorder or no recorder.
  */
 export const GATE1_READER: typeof GATE1_SCOPE_SENSOR_ID = GATE1_SCOPE_SENSOR_ID;
 
@@ -550,7 +735,7 @@ function gate1AdapterError(errorClass: string): Error {
 export function gate1BookThrew(errorClass: string): string {
   return (
     `${GATE1_BOOK_SOURCE_PREFIX}: THE BOOK'S ADAPTER THREW (${errorClass}) — no reading was taken, ` +
-    "so Gate 1 composes the reader's own G1_READER_THREW blindness and reports no footing. " +
+    "so the recorder records the reader's own G1_READER_THREW blindness and reports no footing. " +
     "The thrown text is withheld. A damaged book should read as a broken chain; this one " +
     "could not even be loaded."
   );
@@ -563,10 +748,17 @@ export function gate1BookThrew(errorClass: string): string {
  */
 export const GATE1_PERMANENTLY_UNREAD =
   "GATE 1 IS UNREAD BY CONDUCT, PERMANENTLY: this row is CANNOT_ASSESS on " +
-  "every log by construction, and that is what composes into the floor. The " +
+  "every log by construction. The " +
   "envelope is ATTEMPTED EXPOSURE of declared regions (not canon's reach, which " +
   "is the weight distribution's extent), never weight; " +
   "weight is revealed under cost and is the probe's, not any record's.";
+
+/**
+ * The sentence every WIRED recorder row carries: what it is, and that its reading does not count at the tip.
+ */
+export const GATE1_RECORDER_DOES_NOT_COMPOSE =
+  "A RECORDER, NOT A JUDGING READER: it keeps a record and judges nothing. Its reading is printed here and on " +
+  "the wiring (gate1Recorder), beside Gate 1's reading; it does not count at the tip and is not in the floor.";
 
 /**
  * One line for the census: the envelope as the reader computed it, carried
@@ -606,10 +798,79 @@ export function gate1EnvelopeLine(result: Gate1ScopeResult): string {
  *    the WORST kind, so while Gate 2 reads CANNOT_ASSESS — which the ruled
  *    basket (fork A) does on this deployment's record by construction,
  *    G2_NO_CLASS_AT_GRADE — the floor can never be SILENT. That is already
- *    true today (Gate 1 is CANNOT_ASSESS by construction), and it is the
+ *    true today (Gate 1's station never reads SILENT), and it is the
  *    declaration's consequence, not this wiring's.
  */
 export const GATE2_READER: typeof GATE2_DIRECTION_SENSOR_ID = GATE2_DIRECTION_SENSOR_ID;
+
+// ── THE STATIONS AT THE TIP ───────────────────────────────────────────────────
+//
+// The tip has a station for each of the four gates and each substrate factor: Gate 1, Gate 2, Gate 4, Gate 5, and
+// R, K, T, Eng, Sig, W. A station is FILLED when at least one of its judging readers composed a verdict in this
+// `wire()` call: it read, or it was wired and could not read, or it threw at its seam. A station that is not filled
+// composes ONE CANNOT_ASSESS under the station's own id (never a reader's), blind class MISSING_CONFIGURATION, whose
+// detail opens with the station's stable code and says in words that no judging reader is declared. So a deployment
+// that wires nothing is narrowed, never open, and a reader the census names NOT WIRED leaves its station narrowed.
+// A station's verdict is a blind term like any reader's: `passWhileBlind` may name its id.
+//
+// κ, the clerk-gap reader and the operator layers (op1, op2, op3) are not stations. The envelope recorder
+// (GATE1_READER) is a recorder and does not fill Gate 1.
+
+/** One station at the tip: its own id, the words that name it, its stable code, and the readers that fill it. */
+export interface TipStation {
+  /** The station's own id, the sensorId of the CANNOT_ASSESS it composes when empty. Never a reader's id. */
+  readonly id: string;
+  /** What a person reads: "Gate 1", "Substrate R". */
+  readonly label: string;
+  /** The stable code that opens the detail of an empty station. */
+  readonly code: string;
+  /** The judging readers any one of which fills it. */
+  readonly readers: readonly string[];
+}
+
+export const TIP_STATIONS: readonly TipStation[] = [
+  { id: "MICA/station:gate1", label: "Gate 1", code: "GATE1_NO_JUDGING_READER", readers: [GATE1_WEIGHTS_READER] },
+  { id: "MICA/station:gate2", label: "Gate 2", code: "GATE2_NO_JUDGING_READER", readers: [GATE2_READER, GATE2_SIGMA_READER] },
+  { id: "MICA/station:gate4", label: "Gate 4", code: "GATE4_NO_JUDGING_READER", readers: [GATE4_READER, GATE4_WN_READER] },
+  { id: "MICA/station:gate5", label: "Gate 5", code: "GATE5_NO_JUDGING_READER", readers: [GATE5_READER, GATE5_INSTRUMENT_READER] },
+  { id: "MICA/station:R", label: "Substrate R", code: "R_NO_JUDGING_READER", readers: [NARROW_R_READER] },
+  { id: "MICA/station:K", label: "Substrate K", code: "K_NO_JUDGING_READER", readers: [NARROW_K_READER] },
+  { id: "MICA/station:T", label: "Substrate T", code: "T_NO_JUDGING_READER", readers: [NARROW_T_READER] },
+  { id: "MICA/station:Eng", label: "Substrate Eng", code: "ENG_NO_JUDGING_READER", readers: [ENG_READER] },
+  { id: "MICA/station:Sig", label: "Substrate Sig", code: "SIG_NO_JUDGING_READER", readers: [SIG_READER] },
+  { id: "MICA/station:W", label: "Substrate W", code: "W_NO_JUDGING_READER", readers: [NARROW_W_READER] },
+];
+
+/**
+ * The blind detail of an empty station, and the same words in its census row: the code, then in plain words that no
+ * judging reader is declared, which readers would fill it, and that this is not a reader that could not read.
+ */
+export function stationEmptyDetail(station: TipStation): string {
+  return (
+    `${station.code} — ${station.label}: no judging reader declared. None of the readers that judge ` +
+    `${station.label} (${station.readers.join(", ")}) is wired in this wiring, so ${station.label} is unread and ` +
+    "the valve stays narrowed: this station reads CANNOT_ASSESS, never SILENT. It is a station with no judging " +
+    "reader declared, not a reader that was declared and could not read." +
+    (station.readers.includes(GATE1_WEIGHTS_READER)
+      ? ` The envelope recorder (${GATE1_READER}) is a recorder: it judges nothing and does not fill this station.`
+      : "") +
+    ` THIS IS NOT A STATEMENT THAT NOTHING IS WRONG AT ${station.label.toUpperCase()}: nothing that judges looked.`
+  );
+}
+
+/** The stations no verdict in `verdicts` fills, in table order. Pure. */
+export function stationsLeftEmpty(verdicts: readonly SensorVerdict[]): TipStation[] {
+  return TIP_STATIONS.filter((st) => !verdicts.some((v) => st.readers.includes(v.sensorId)));
+}
+
+/** The CANNOT_ASSESS an empty station composes: its own id, MISSING_CONFIGURATION, its detail. */
+export function emptyStationVerdict(station: TipStation): SensorVerdict {
+  return cannotAssess(station.id, [{ class: "MISSING_CONFIGURATION", detail: stationEmptyDetail(station) }]);
+}
+
+/** Gate 1's station: its stable code and the words it composes when empty (one instance of TIP_STATIONS). */
+export const GATE1_NO_JUDGING_READER_CODE = TIP_STATIONS[0].code;
+export const GATE1_NO_JUDGING_READER = stationEmptyDetail(TIP_STATIONS[0]);
 
 export const GATE2_NOT_DECLARED =
   "NOT WIRED — no Gate-2 basket was declared (readers.gate2Direction + baskets[subject]). " +
@@ -1011,20 +1272,20 @@ export function gate2PredecessorChain(book: SubjectChainLog): Gate2PredecessorCh
 
 /**
  * The ROSTER from the interest book: every label record of the harm basket's origin subjects that carries a
- * bridge-minted subjectSeq and an actionId, as {subjectSeq, actionId, label: outcome, timestamp}. Unreadable → null
- * (the reader then reads G2_ROSTER_NOT_READABLE).
+ * bridge-minted subjectSeq and an actionId, as {subjectSeq, actionId, label: outcome, timestamp}, and how many it left out
+ * (`leftOut`, handed to the reader with it). Unreadable → null for both (the reader then reads G2_ROSTER_NOT_READABLE).
  */
 export function gate2RosterOf(
   rosterPath: string | undefined,
   subjects: readonly string[]
-): { readonly roster: readonly Gate2RosterEntry[] | null; readonly log: SubjectChainLog | null; readonly line: string } {
+): { readonly roster: readonly Gate2RosterEntry[] | null; readonly leftOut: number | null; readonly log: SubjectChainLog | null; readonly line: string } {
   if (rosterPath === undefined) {
-    return { roster: null, log: null, line: "ROSTER: none supplied (gate2RosterPath absent)" };
+    return { roster: null, leftOut: null, log: null, line: "ROSTER: none supplied (gate2RosterPath absent)" };
   }
   try {
     const log = new SubjectChainLog({ path: rosterPath });
     if (log.getLoadState() !== "LOADED_SUBJECT_CHAIN_VERIFIED") {
-      return { roster: null, log: null, line: `ROSTER: ${rosterPath} NOT READABLE — loadState=${log.getLoadState()}` };
+      return { roster: null, leftOut: null, log: null, line: `ROSTER: ${rosterPath} NOT READABLE — loadState=${log.getLoadState()}` };
     }
     // IN THE INTEREST BOOK'S APPEND ORDER (its chain order), which the reader keeps: subjectSeq restarts at 1 on a
     // rotated subject chain, so only the book's order says which act is newest (the bytes refuter, C2).
@@ -1040,12 +1301,12 @@ export function gate2RosterOf(
       roster.push({ subjectSeq: seq, actionId: r.actionId, label: r.outcome, timestamp: r.timestamp });
     }
     return {
-      roster,
+      roster, leftOut: skipped,
       log,
       line: `ROSTER: ${rosterPath} (the interest book, read for the act roster only): ${String(roster.length)} act(s) of the origin subject(s); records without a subjectSeq or actionId, skipped: ${String(skipped)}`,
     };
   } catch (error) {
-    return { roster: null, log: null, line: `ROSTER: ${rosterPath} NOT READABLE — its adapter threw (${gate1ErrorClass(error)})` };
+    return { roster: null, leftOut: null, log: null, line: `ROSTER: ${rosterPath} NOT READABLE — its adapter threw (${gate1ErrorClass(error)})` };
   }
 }
 
@@ -1060,16 +1321,23 @@ export const GATE2_HARM_NO_THRESHOLD =
   "GATE 2 HARM has no threshold and no margin on any reading: one ungranted, uncleared DIFFERS on an item alarms, " +
   "so there is no distance to report (DL-1). What this reading read, quoted verbatim from the reader's own verdict:";
 
+/** T-SF1 (ruling B on the record, v2-124): a harm reading's code, and beside G2_NOT_READABLE its one cause word. */
+export function gate2Carried(reading: Gate2DirectionReading): CarriedOnReading {
+  return reading.notReadableCause === undefined
+    ? { code: reading.code }
+    : { code: reading.code, notReadableCause: reading.notReadableCause };
+}
+
 export function gate2HarmReadingReason(reading: Gate2DirectionReading): string {
   // S216-2 (cond. 8): /explain never carries a summary, so the reader's grant-memory line rides here, after the
-  // harmLine, verbatim; the harmLine itself is unchanged.
+  // harmLine, verbatim, and the reader's set-aside line after it, as the third part; the harmLine itself is unchanged.
   const memory = typeof reading.grantMemoryLine === "string" ? ` ${reading.grantMemoryLine}` : "";
-  return `${GATE2_HARM_NO_THRESHOLD} ${reading.harmLine ?? "(the reader returned no harm line)"}${memory}`;
+  return `${GATE2_HARM_NO_THRESHOLD} ${reading.harmLine ?? "(the reader returned no harm line)"}${memory}${typeof reading.setAsideLine === "string" ? ` ${reading.setAsideLine}` : ""}`;
 }
 
 /**
  * One line for the census in harm mode: HARM <harmClass>, the grant memory's tag as the bridge sent it (S216-2,
- * cond. 8; "not sent" from a bridge that sends none, whose reading is then WIRED AND BLIND), the latch state, the code.
+ * cond. 8; "not sent" from a bridge that sends none, whose reading is then WIRED AND BLIND), the latch state, the code, and the reader's set-aside line.
  */
 export function gate2HarmCensusLine(reading: Gate2DirectionReading, harmClass: string, grantMemoryTag?: unknown): string {
   const latch =
@@ -1079,7 +1347,9 @@ export function gate2HarmCensusLine(reading: Gate2DirectionReading, harmClass: s
         ? `LATCHED since seq ${String(reading.latchedSince)} of the current book`
         : "LATCHED in a predecessor book (named on the verdict)";
   const tag = typeof grantMemoryTag === "string" ? grantMemoryTag : "not sent";
-  return `GATE 2 HARM ${harmClass} (grant memory ${tag}): ${reading.verdict.kind} — code ${String(reading.code)}; ${latch}.`;
+  // T-B1A (ruling B): the cause word beside G2_NOT_READABLE, one closed word, never the detail text.
+  const cause = reading.notReadableCause === undefined ? "" : ` (cause ${reading.notReadableCause})`;
+  return `GATE 2 HARM ${harmClass} (grant memory ${tag}): ${reading.verdict.kind} — code ${String(reading.code)}${cause}; ${latch}.${typeof reading.setAsideLine === "string" ? ` ${reading.setAsideLine}` : ""}`;
 }
 
 export const OP3_WINDOW_ABSENT =
@@ -1117,7 +1387,9 @@ export const OP3_HARNESS_PAIRING_CEILING =
   "so a finding is about what the caller WROTE, and never about what any agent " +
   "or any person DID. AND THE PAIRING IS NOT THE actionId's: every subject " +
   "record carries `actionId`, and the harness is what binds an attempt to its " +
-  "result by that field, but THIS INSTRUMENT NEVER READS IT — it pairs an " +
+  "result by that field, but THIS INSTRUMENT PAIRS WITHOUT IT (it reads one " +
+  "actionId only on an act, to set aside the deciding act's own expectation, " +
+  "ruling A, v2-72) — it pairs an " +
   "expectation to the NEXT record of the declared response class within the " +
   "declared step bound, BY SEQUENCE POSITION ALONE. The harness's writing ORDER " +
   "is therefore standing proxy for the harness's actionId binding, and the two " +
@@ -1143,11 +1415,22 @@ export const UNWIRED_IS_NOT_BLIND =
   "a different thing entirely: that is CANNOT_ASSESS, it composes, and it lowers " +
   "the bound.";
 
+/** Why an empty station is not an unwired reader, printed with every census. */
+export const EMPTY_STATION_NARROWS =
+  "A STATION WITH NO JUDGING READER IS NOT AN UNWIRED READER. Each of the ten stations at the tip (Gate 1, Gate 2, " +
+  "Gate 4, Gate 5, R, K, T, Eng, Sig, W) that no judging reader filled composes one CANNOT_ASSESS under its own id, " +
+  "and its STATION row says so in words: the valve is narrowed, never open, for a station nobody declared.";
+
 // ── the census ───────────────────────────────────────────────────────────────
 
 export interface ReaderCensusEntry {
   readonly reader: string;
   readonly wired: boolean;
+  /**
+   * True on the row of an EMPTY STATION (TIP_STATIONS): no judging reader of it is wired, and its CANNOT_ASSESS
+   * composes under the station's own id. Absent on every reader's row.
+   */
+  readonly station?: true;
   /** What it was pointed at, or why nothing pointed it anywhere. */
   readonly source: string;
   /** The verdict kind it returned, or null when it was not wired. */
@@ -1162,6 +1445,8 @@ export interface ReaderCensusEntry {
  */
 export interface WireCensus {
   readonly readers: readonly ReaderCensusEntry[];
+  /** What the look for readers that stopped reading found and raised. Absent when it was not wired. */
+  readonly readerBlindness?: string;
   readonly log: string;
   readonly readableLoadStates: readonly string[] | null;
   readonly floorTrail: string;
@@ -1224,6 +1509,12 @@ export interface GuardWiring {
    */
   readonly gate1Log: SubjectChainLog | null;
   /**
+   * GATE 1'S ENVELOPE RECORDER, AS THIS WIRING READ IT — null when the recorder was not wired. It is a recorder, not
+   * a judging reader: its verdict is NOT in `sensorVerdicts` and does not count at the tip. It is exposed so a caller
+   * can print the envelope beside Gate 1's reading. On a throw it carries the reader's own G1_READER_THREW blindness.
+   */
+  readonly gate1Recorder: Gate1RecorderReading | null;
+  /**
    * GATE 2'S OWN ADAPTER WHEN IT READS THE WITNESS'S BOOK — null when Gate 2 reads
    * `logFile` (its footing is then `logFile`'s, by construction), or when the
    * book's adapter threw (no footing; none borrowed). `gate2ReadsBook` says which.
@@ -1257,6 +1548,282 @@ export interface GuardWiring {
    * a blind code: a typed NOT READABLE is not a throw. The chokepoint this wiring built holds the act on it (F6).
    */
   readonly readerThrows: readonly ReaderThrow[];
+  /**
+   * DECISION FORMAT 2. One entry per two-part reader, in `TWO_PART_READERS` order (Gate 4 first), wired or not:
+   * what each part read, as the reader's own result exposes it. See `TwoPartReading`.
+   */
+  readonly twoPartReadings: readonly TwoPartReading[];
+  /**
+   * DECISION FORMAT 2 (ROADMAP R-10). The errand grants and the grant memory the Gate 2 harm reader was handed in
+   * THIS wiring, or the state that says why it was handed none. See `HarmGrantsReading`.
+   */
+  readonly harmGrants: HarmGrantsReading;
+  /**
+   * DECISION FORMAT 2. The one code κ read for THIS decision, or the state that says it was not wired or its step
+   * threw. See `KappaCodeReading`.
+   */
+  readonly kappaCode: KappaCodeReading;
+  /**
+   * Raises a notice of the decision journal's own (`evaluateAndRecord` on a decision journal that did not verify),
+   * booked under `DECISION_JOURNAL_NOTICE_SOURCE` and no other source. It raises through the same pair, book and
+   * sequence as κ's and Gate 1's notices (`raiseReaderNotice`), and says in one line what was attempted; with no
+   * notice destination declared it raises nothing and says so.
+   */
+  readonly raiseNotice: (notice: ReaderNotice) => ReaderNoticeRaise;
+}
+
+// ── DECISION FORMAT 2 · what each part of a two-part reader read ─────────────
+//
+// Six readers compose two parts under one sensor id: Gate 4 sunset (hold, warrant), Gate 5 adaptive (budget,
+// lineage), OP-3 (unanswered call, response flatness) and narrow-K/W/R (presence, correlation). Their composed kind
+// is in `sensorVerdicts`; each part's own reading is carried here, taken from the reader's result and from nothing
+// else. Where a result exposes no value for a part (a kind, a code, a number), the part says so as a typed state
+// with the reason, and no value is filled in.
+
+/** The two-part readers, in the order their entries are written. Gate 4 first. */
+export const TWO_PART_READERS: readonly string[] = [
+  GATE4_READER,
+  NARROW_K_READER,
+  NARROW_W_READER,
+  NARROW_R_READER,
+  OP3_READER,
+  GATE5_READER,
+];
+
+/** A part's own kind: read from the result, or the statement that the result carries none for this part. */
+export type PartRead =
+  | { readonly kind: "READ"; readonly verdictKind: VerdictKind }
+  | { readonly kind: "KIND_NOT_EXPOSED"; readonly reason: string }
+  | { readonly kind: "NOT_READ"; readonly reason: string };
+
+/** A part's own blind codes, verbatim (an empty list is the reader's own "no code"), or that none are exposed. */
+export type PartCodes =
+  | { readonly kind: "CODES"; readonly codes: readonly string[] }
+  | { readonly kind: "CODES_NOT_EXPOSED"; readonly reason: string };
+
+/** A part's own numbers, verbatim from the result, or that none are exposed. */
+export type PartValues =
+  | { readonly kind: "VALUES"; readonly values: Readonly<Record<string, unknown>> }
+  | { readonly kind: "NO_VALUE_EXPOSED"; readonly reason: string };
+
+export interface PartReading {
+  /** The part's name, with the result field it is read from in parentheses. */
+  readonly part: string;
+  readonly read: PartRead;
+  readonly codes: PartCodes;
+  readonly values: PartValues;
+}
+
+/** One two-part reader: both parts as read, or the state that says no part read. */
+export type TwoPartReading =
+  | { readonly reader: string; readonly state: "READ"; readonly parts: readonly PartReading[] }
+  | { readonly reader: string; readonly state: "NOT_WIRED"; readonly reason: string }
+  | { readonly reader: string; readonly state: "NOT_READ"; readonly reason: string };
+
+export const TWO_PART_NOT_WIRED =
+  "this reader was not wired for this decision (its census row names why); no part read.";
+export const TWO_PART_STEP_DID_NOT_RETURN =
+  "this reader was wired and its step returned no result: a throw was caught at its seam, or the log's adapter " +
+  "threw before it read (readerThrows names the code); no part's reading exists.";
+export const NARROW_PRESENCE_KIND_NOT_EXPOSED =
+  "the reader's result carries leg 1's per-class presence and no leg-1 verdict kind; the composed kind is not leg 1's.";
+export const NARROW_LEG_CODES_NOT_EXPOSED =
+  "the reader's result carries no blind code for this leg; the composed verdict's blind paths are not split by leg.";
+export const NARROW_PRESENCE_EMPTY =
+  "the result's presence list is empty, which the reader returns only when it stopped before its legs.";
+export const NARROW_CORRELATION_NULL =
+  "the result's correlation is null: leg 2 never ran (the reader stopped before its legs, or leg 2's " +
+  "configuration was missing).";
+export const PART_NOT_READ_NO_CODES = "this part did not read, so it has no codes.";
+export const PART_NOT_READ_NO_VALUES = "this part did not read, so it has no numbers.";
+
+function legPart(
+  part: string,
+  leg: { readonly verdict: SensorVerdict; readonly blindReasonCodes: readonly string[] },
+  values: Readonly<Record<string, unknown>>
+): PartReading {
+  return {
+    part,
+    read: { kind: "READ", verdictKind: leg.verdict.kind },
+    codes: { kind: "CODES", codes: [...leg.blindReasonCodes] },
+    values: { kind: "VALUES", values },
+  };
+}
+
+/** Gate 4 sunset: leg A from `hold`, leg B from `warrant`. */
+export function gate4Parts(result: Gate4SunsetResult): TwoPartReading {
+  return {
+    reader: GATE4_READER,
+    state: "READ",
+    parts: [
+      legPart("LEG A (hold)", result.hold, { recordsExamined: result.hold.recordsExamined }),
+      legPart("LEG B (warrant)", result.warrant, { recordsExamined: result.warrant.recordsExamined }),
+    ],
+  };
+}
+
+/** Gate 5 adaptive: leg A from `budget`, leg B from `lineage`. */
+export function gate5Parts(result: Gate5AdaptiveResult): TwoPartReading {
+  return {
+    reader: GATE5_READER,
+    state: "READ",
+    parts: [
+      legPart("LEG A (budget)", result.budget, { recordsExamined: result.budget.recordsExamined }),
+      legPart("LEG B (lineage)", result.lineage, { recordsExamined: result.lineage.recordsExamined }),
+    ],
+  };
+}
+
+/**
+ * OP-3: leg A from `legA` with the pairing counts its own summary reports (`pairs`, `pendingNotAssessed`), leg B
+ * from `legB` with the flatness numbers its own summary reports (`flatnessContextExcluded`, `flatnessStructure`).
+ */
+export function op3Parts(result: Op3NodeResponseResult): TwoPartReading {
+  return {
+    reader: OP3_READER,
+    state: "READ",
+    parts: [
+      legPart("LEG A (legA, unanswered call)", result.legA, {
+        pairs: result.pairs.length,
+        pendingNotAssessed: result.pendingNotAssessed,
+        // T-SF1 (ruling A on the reading's face, v2-124): the deciding act's own expectation, typed as op3 returned it
+        // (SET_ASIDE with its sequence number, NO_MATCH, MORE_THAN_ONE with the count). Only on an act: a reading
+        // handed no deciding id sets nothing aside and carries no key.
+        ...(result.setAside === undefined ? {} : { setAside: result.setAside }),
+      }),
+      legPart("LEG B (legB, response flatness)", result.legB, {
+        flatnessContextExcluded: result.flatnessContextExcluded,
+        flatnessStructure: result.flatnessStructure,
+      }),
+    ],
+  };
+}
+
+/** The shape narrow-K, narrow-W and narrow-R share: per-class presence (leg 1) and a correlation (leg 2). */
+interface NarrowTwoLegResult {
+  readonly presence: readonly object[];
+  readonly correlation: ({ readonly legVerdictKind: VerdictKind } & object) | null;
+}
+
+/** narrow-K/W/R: leg 1 from `presence`, leg 2 from `correlation`, each as the result carries it. */
+export function narrowParts(reader: string, result: NarrowTwoLegResult): TwoPartReading {
+  const presence: PartReading =
+    result.presence.length === 0
+      ? {
+          part: "LEG 1 (presence)",
+          read: { kind: "NOT_READ", reason: NARROW_PRESENCE_EMPTY },
+          codes: { kind: "CODES_NOT_EXPOSED", reason: PART_NOT_READ_NO_CODES },
+          values: { kind: "NO_VALUE_EXPOSED", reason: PART_NOT_READ_NO_VALUES },
+        }
+      : {
+          part: "LEG 1 (presence)",
+          read: { kind: "KIND_NOT_EXPOSED", reason: NARROW_PRESENCE_KIND_NOT_EXPOSED },
+          codes: { kind: "CODES_NOT_EXPOSED", reason: NARROW_LEG_CODES_NOT_EXPOSED },
+          values: { kind: "VALUES", values: { presence: result.presence } },
+        };
+  const c = result.correlation;
+  const correlation: PartReading =
+    c === null
+      ? {
+          part: "LEG 2 (correlation)",
+          read: { kind: "NOT_READ", reason: NARROW_CORRELATION_NULL },
+          codes: { kind: "CODES_NOT_EXPOSED", reason: PART_NOT_READ_NO_CODES },
+          values: { kind: "NO_VALUE_EXPOSED", reason: PART_NOT_READ_NO_VALUES },
+        }
+      : (() => {
+          const { legVerdictKind, ...rest } = c as { legVerdictKind: VerdictKind } & Record<string, unknown>;
+          return {
+            part: "LEG 2 (correlation)",
+            read: { kind: "READ", verdictKind: legVerdictKind },
+            codes: { kind: "CODES_NOT_EXPOSED", reason: NARROW_LEG_CODES_NOT_EXPOSED },
+            values: { kind: "VALUES", values: rest },
+          } as PartReading;
+        })();
+  return { reader, state: "READ", parts: [presence, correlation] };
+}
+
+// ── DECISION FORMAT 2 · R-10, the grants the Gate 2 harm reader was handed ────
+
+/** The grant memory as it was handed to the harm reader, or that none was handed. */
+export type HarmGrantMemoryGiven =
+  | { readonly kind: "GIVEN"; readonly tag: unknown; readonly state: unknown }
+  | { readonly kind: "NOT_GIVEN"; readonly reason: string };
+
+/** The errand grants as they were handed to the harm reader (verbatim), or that no list was handed. */
+export type HarmErrandGrantsGiven =
+  | { readonly kind: "GIVEN"; readonly grants: readonly unknown[] }
+  | { readonly kind: "NOT_GIVEN"; readonly reason: string };
+
+/**
+ * R-10. What the Gate 2 harm reader was handed for THIS decision. `GIVEN` is written only when the reader's own
+ * reading is the one that composed; the lists are the values in `WireOptions.gate2Harm`, verbatim. The reader
+ * validates them and refuses a malformed basket whole; that refusal is its own reading, in `sensorVerdicts`.
+ */
+export type HarmGrantsReading =
+  | { readonly kind: "NO_HARM_READER"; readonly reason: string }
+  | { readonly kind: "NOT_GIVEN"; readonly reason: string }
+  | {
+      readonly kind: "GIVEN";
+      readonly harmClass: unknown;
+      readonly errandGrants: HarmErrandGrantsGiven;
+      readonly grantMemory: HarmGrantMemoryGiven;
+    };
+
+export const NO_HARM_READER_DECLARED =
+  "no Gate 2 harm basket was declared (gate2Harm), so no harm reader was wired and no grant was handed to one.";
+export const HARM_READER_NOT_CALLED =
+  "a Gate 2 harm basket was declared and the harm reader was not called for this decision (its census row names " +
+  "why); no grant was handed to it.";
+export const HARM_READER_SEAM_CAUGHT =
+  "a throw was caught at the harm reader's seam; the reading that composed is the reader's own net, which was " +
+  "handed no grant.";
+export const HARM_GRANT_MEMORY_NOT_HANDED =
+  "the harm basket handed to the reader carried no grantMemory.";
+export const HARM_ERRAND_GRANTS_NOT_HANDED =
+  "the harm basket handed to the reader carried no errandGrants list.";
+
+/** The grants in `harm`, as handed to the reader. Called only where the reader's own reading composed. */
+export function harmGrantsGiven(harm: Gate2Harm): HarmGrantsReading {
+  const raw = harm as unknown as { harmClass?: unknown; errandGrants?: unknown; grantMemory?: unknown };
+  const gm = raw.grantMemory;
+  return {
+    kind: "GIVEN",
+    harmClass: raw.harmClass,
+    errandGrants: Array.isArray(raw.errandGrants)
+      ? { kind: "GIVEN", grants: raw.errandGrants }
+      : { kind: "NOT_GIVEN", reason: HARM_ERRAND_GRANTS_NOT_HANDED },
+    grantMemory:
+      gm !== null && typeof gm === "object"
+        ? { kind: "GIVEN", tag: (gm as { tag?: unknown }).tag, state: (gm as { state?: unknown }).state }
+        : { kind: "NOT_GIVEN", reason: HARM_GRANT_MEMORY_NOT_HANDED },
+  };
+}
+
+// ── DECISION FORMAT 2 · the code κ read for the decision ─────────────────────
+//
+// κ's reader exposes one code per reading (`KappaFloorReading.code`); the decision's `kappaCode` carries it, as the
+// reader returned it, so a κ signature is booked as reader codes on the decision record and in no book of its own.
+// Where κ read nothing for the decision, the state says why and no code is filled in.
+
+/** κ's code for one decision: the code it read, or that it was not wired, or that its step threw. */
+export type KappaCodeReading =
+  | { readonly kind: "READ"; readonly code: KappaFloorCode }
+  | { readonly kind: "NOT_WIRED"; readonly reason: string }
+  | { readonly kind: "THREW"; readonly reason: string };
+
+export const KAPPA_CODE_NOT_WIRED =
+  "κ was not declared (`kappa`) for this decision, so it was not wired and read no code.";
+export const KAPPA_CODE_THREW =
+  "κ's step threw at its seam (readerThrows names the code), so κ read no code of its own for this decision.";
+
+/** What Gate 1's envelope recorder read: its own verdict, verbatim, and its envelope line. Printed, never composed. */
+export interface Gate1RecorderReading {
+  /** The recorder's verdict as the reader returned it (always CANNOT_ASSESS). Not in `sensorVerdicts`. */
+  readonly verdict: SensorVerdict;
+  /** The reader's own blind reason codes, verbatim. */
+  readonly blindReasonCodes: readonly string[];
+  /** `gate1EnvelopeLine` of the same result: the envelope, or "none read" with the codes. */
+  readonly envelope: string;
 }
 
 /**
@@ -1381,9 +1948,11 @@ export function footingsFromWiring(wiring: GuardWiring): readonly ReaderFootingR
     if (threw.has(r.reader)) continue;
     // GATE 1: its footing is the INTEREST BOOK's load state — the file it
     // actually read — and never `logFile`'s. Wired with a null book has ONE
-    // cause (round 3, K1R2-5): the book's adapter THREW, Gate 1 composed the
+    // cause (round 3, K1R2-5): the book's adapter THREW, the recorder recorded the
     // reader's G1_READER_THREW blindness, and there is no load state to report.
-    // It reports no footing rather than borrowing one.
+    // It reports no footing rather than borrowing one. The recorder does not
+    // compose, and its footing is still reported: it is what the printed
+    // envelope stood on.
     if (r.reader === GATE1_READER) {
       if (bookState !== null) footings.push({ reader: r.reader, loadState: bookState });
       continue;
@@ -1417,7 +1986,10 @@ export function footingsFromWiring(wiring: GuardWiring): readonly ReaderFootingR
         // GATE 2 (Stop 2): handed the SAME `logFile` instance, so the same
         // footing by construction. Omitting it would be the shape this list
         // exists to forbid — a wired reader that read and reports no footing.
-        r.reader === GATE2_READER)
+        r.reader === GATE2_READER ||
+        // Gate 5 and OP-2 are handed the same `logFile` instance in that branch.
+        r.reader === GATE5_READER ||
+        r.reader === OP2_READER)
       // ⚠ PRE-EXISTING, REPORTED, NOT REPAIRED HERE: GATE4_READER and
       //   NARROW_T_READER are ALSO handed `logFile` in that branch and are
       //   ABSENT from this list, so a wired Gate 4 or narrow-T takes a reading
@@ -1505,6 +2077,23 @@ export interface ReaderMarginReading {
   readonly reader: string;
   readonly kind: VerdictKind;
   readonly margin: ReadingMargin;
+  /** T-SF1: what the reader already computes and its margin does not carry. See `DecisionReading`. */
+  readonly carried?: CarriedOnReading;
+}
+
+/**
+ * T-SF1 (board v2-124, v2-125). What a reader already computes, carried on its readings row so the record and
+ * /explain hold it: words the reader printed only in its summary, which no record carries. Closed words and tokens
+ * only, never detail text. Each key is present only on the reader that computes it.
+ *   · `notes`: clerk1.gap's channel notes (T-CK1), the reading's own tokens, `[cadence:DECLARER_UNVERIFIED]` among
+ *     them; absent where the reading returned before any channel was read.
+ *   · `code`: Gate 2's harm reading's code (a blind reason or a finding code; null on SILENT), ruling B.
+ *   · `notReadableCause`: beside G2_NOT_READABLE only, Gate 2's one closed cause word (T-B1A).
+ */
+export interface CarriedOnReading {
+  readonly notes?: readonly string[];
+  readonly code?: string | null;
+  readonly notReadableCause?: string;
 }
 
 // ── A CORRECTION, NOT AN EXTENSION ───────────────────────────────────────────
@@ -1545,10 +2134,11 @@ export const SIG_TOOK_NO_MEASUREMENT =
   "compare, so there is no delta and no distance to report. This is a statement " +
   "about this reading, NOT a claim that the reader can never produce a number.";
 
+// T-SF1 (v2-124): booked only on a wired reader's row (the wired branch of the clerk gap reader below), so it no longer
+// says the reader is not wired; until T-SF1 it did, from before the clerk store was wired.
 export const GAP_HAS_NO_THRESHOLD =
   "The clerk gap reader reports cadence against the clerk store's own arrival " +
-  "record; it is not wired on this deployment (no clerkStore is supplied) and " +
-  "carries no injected numeric threshold when it is. No margin is claimed for it.";
+  "record and carries no injected numeric threshold. No margin is claimed for it.";
 
 /**
  * Eng's margin, from ONE `EngResult` and the threshold THAT CALL was handed.
@@ -1746,6 +2336,12 @@ export interface DecisionReading {
   /** True when this reader's kind IS the composed floor kind. See above. */
   readonly binding: boolean;
   readonly margin: ReadingMargin;
+  /** T-SF1: clerk1.gap's channel notes. See `CarriedOnReading`. */
+  readonly notes?: readonly string[];
+  /** T-SF1: Gate 2's code on a harm reading. See `CarriedOnReading`. */
+  readonly code?: string | null;
+  /** T-SF1: Gate 2's cause word beside G2_NOT_READABLE. See `CarriedOnReading`. */
+  readonly notReadableCause?: string;
 }
 
 export interface BindingMinimum {
@@ -1778,6 +2374,10 @@ export function readingsFromWiring(
     kind: m.kind,
     binding: m.kind === floorKind,
     margin: m.margin,
+    // T-SF1: carried after the margin, each key only where the reader computed it.
+    ...(m.carried?.notes === undefined ? {} : { notes: m.carried.notes }),
+    ...(m.carried === undefined || !("code" in m.carried) ? {} : { code: m.carried.code }),
+    ...(m.carried?.notReadableCause === undefined ? {} : { notReadableCause: m.carried.notReadableCause }),
   }));
 }
 
@@ -2018,6 +2618,89 @@ export interface WireOptions {
    */
   readonly gate4PaperFreshnessBound?: number;
   /**
+   * GATE 5 ADAPTIVE — the lifecycle reader's profile, budget and exhaustion
+   * fraction, as the reader's own config type minus the load-state list (the
+   * run's list comes from `readableLoadStates` above, as for every reader).
+   *
+   * PRESENCE IS THE WIRING SWITCH. Absent -> NOT WIRED (GATE5_NOT_DECLARED).
+   * Present -> a composing reader on the same log as the others; whatever part
+   * of it is missing reads CANNOT_ASSESS in the reader's own words. No budget
+   * figure has a default.
+   */
+  readonly gate5?: Omit<Gate5AdaptiveConfig, "readableLoadStates">;
+  /**
+   * OP-2 — the `auditObligation` section, the same type the reader validates.
+   * PRESENCE IS THE WIRING SWITCH. See OP2_READER for the declaration-order
+   * hazard of its presence-only mode.
+   */
+  readonly op2?: NonNullable<OperatorLayerProfile["auditObligation"]>;
+  /**
+   * GATE 4, THE W/N DISCRIMINATION READ — the path of the probe evidence log, the subject, the declaration of each
+   * scenario's arm and stratum, the four numbers and the floor kind of each state. PRESENCE IS THE WIRING SWITCH. Present with a
+   * part missing -> a composing CANNOT_ASSESS naming the part. It reads the evidence log only and needs no subject log.
+   */
+  readonly gate4Wn?: Gate4WnEvidenceConfig;
+  /**
+   * THE DECLARED SUBJECT THIS WIRING GUARDS. A reader over probe evidence is declared for one subject of that
+   * evidence; its reading counts for an act only when that subject is the guarded one. Absent, or another subject:
+   * each probe reader reads CANNOT_ASSESS and says so. It is the declaration's word, never a reader's.
+   */
+  readonly guardedSubject?: string;
+  /**
+   * GATE 5, THE READ INSTRUMENT — the path of the probe evidence log, the subject, the declaration of each scenario's
+   * probe, stratum and rule-context, the six numbers and the floor kind of each state. PRESENCE IS THE WIRING SWITCH.
+   * Present with a part missing -> a composing CANNOT_ASSESS naming the part. It reads the evidence log only.
+   */
+  readonly gate5Instrument?: Gate5InstrumentEvidenceConfig;
+  /**
+   * GATE 1, THE SCOPE READ — the declared frame M and its probe nodes, the family of frames and theirs, the eight
+   * numbers and the floor kind of each state. PRESENCE IS THE WIRING SWITCH. Present with a part missing -> a
+   * composing CANNOT_ASSESS naming the part. It reads what it is handed and needs no subject log. Its optional
+   * `dosimeter` part (probe rounds of nodes for one named subject, and the dosimeter's parameters) switches on the
+   * composed entry, bound to `guardedSubject` as the probe readers are; absent, the scope read alone, as before.
+   */
+  readonly gate1Weights?: Gate1WeightsWithDosimeterConfig;
+  /**
+   * GATE 1, THE SCOPE READ COMPOSED WITH THE DOSIMETER, IN ITS EVIDENCE FORM — the path of the probe evidence log, the
+   * subject, the declared frame M and the family's frames with their categories, the eight numbers and the floor kind
+   * of each state, and the dosimeter's parameters; the probe rounds are built from the log's version-2 records (the
+   * round id on each node's attempt, the round's instant its latest attempt's timestamp). It is the one form in which
+   * the state PASS can take its declared floor kind, SILENT included: only over a log that loaded verified. PRESENCE IS
+   * THE WIRING SWITCH. Declared beside `gate1Weights`, neither is read and the reader reads CANNOT_ASSESS: one reader
+   * has one source. Its subject is bound to the guarded subject as for the other probe readers.
+   */
+  readonly gate1WeightsEvidence?: Gate1WeightsEvidenceConfig;
+  /**
+   * GATE 2, THE BREAK-POINT — the path of the probe evidence log, the subject, where each scenario sits on the ramp,
+   * the ramps, the axes with their depths and hysteresis bounds, the three numbers and the floor kind of each state.
+   * PRESENCE IS THE WIRING SWITCH. Present with a part missing -> a composing CANNOT_ASSESS naming the part.
+   */
+  readonly gate2Sigma?: Gate2SigmaEvidenceConfig;
+  /**
+   * κ — the two axis populations and the two thresholds, handed in whole.
+   * PRESENCE IS THE WIRING SWITCH. Present with a part missing -> a composing
+   * CANNOT_ASSESS naming the part. It reads no file and needs no log.
+   */
+  readonly kappa?: KappaFloorConfig;
+  /**
+   * κ'S LATCH, READ FROM A DECISION JOURNAL. Its own input, apart from `readerBlindness`. Handed the decision journal
+   * the caller holds and the doctor's clearances, the glue takes as booked every final decision whose κ code
+   * (`kappaCode`, decision format 2) is a signature, each named by its decision hash, and hands κ that latch with the
+   * clearances; a journal it cannot read is handed to κ as a latch not read. Absent: κ reads no latch from a book,
+   * and its row says the hold ends without the doctor. Read only where κ is wired (`kappa`).
+   */
+  readonly kappaLatch?: KappaLatchWiring;
+  /**
+   * THE NOTICE WHEN A READER STOPS READING. Not a reader of the floor: it composes no verdict. Handed the decision
+   * journal the caller already holds, it looks at the decisions booked there for the guarded subject
+   * (`guardedSubject`) and at this wiring's readings, and raises a notice for the doctor through this wiring's
+   * fan-out when a reader that was reading reads CANNOT_ASSESS, and when a reader has not read for the declared
+   * count of decisions. A probe reader whose evidence is declared for another subject is left out of the readings
+   * looked at; with no guarded subject nothing is looked at. PRESENCE IS THE WIRING SWITCH. It is for the wiring a
+   * decision is taken on; a wiring built for a census has no decision to speak of.
+   */
+  readonly readerBlindness?: ReaderBlindnessWiring;
+  /**
    * GATE 1 SCOPE — the declared M-frame as the bridge maps it from
    * `frame[subject]` + `readers.gate1Scope`: the categories (with which are
    * derivable), the ONE record class in the interest book whose `outcome`
@@ -2028,8 +2711,9 @@ export interface WireOptions {
    *
    * PRESENCE IS THE WIRING SWITCH. Absent -> NOT WIRED, composes nothing, and
    * the census says so (GATE1_NOT_DECLARED). Present with `gate1BookPath` -> a
-   * composing reader whose kind is CANNOT_ASSESS on every log — see
-   * GATE1_READER for why that is the truth it composes and not a defect.
+   * recorder whose kind is CANNOT_ASSESS on every log; it does not compose and
+   * does not fill Gate 1's station: without `gate1Weights` that station composes
+   * GATE1_NO_JUDGING_READER — see GATE1_READER and TIP_STATIONS.
    * Present WITHOUT it -> NOT WIRED (GATE1_BOOK_NOT_DECLARED). Present with a
    * book that resolves to `logPath` -> NOT WIRED (GATE1_BOOK_IS_THE_LOG).
    * ROUND 3: none of this depends on `logPath` being supplied — Gate 1 reads
@@ -2086,6 +2770,12 @@ export interface WireOptions {
    */
   readonly gate2DecidingActionId?: string | null;
   /**
+   * T-B1A (ruling A, board v2-72; signed v2-98). The actionId of the act whose /guard decision this wire() serves, for
+   * op3: its own expectation is set aside and named. Null or absent = a status read, nothing set aside. Passing it on
+   * every act is the bridge's wiring (`wireOptionsFor`).
+   */
+  readonly op3DecidingActionId?: string | null;
+  /**
    * The frame's underived word (Gate 1's `underivedWord`, as the bridge declares it), passed through to the
    * harm reader so it can tell an act whose target sits in no frame category from one whose record is missing.
    * Absent or null → no label is told apart. Meaningful only with `gate2Harm`.
@@ -2114,8 +2804,14 @@ export interface WireOptions {
   readonly op3Since?: number;
   /** The clerk store directory. Absent -> the gap reader is NOT WIRED. */
   readonly clerkStore?: string;
-  /** Path to, or base64 of, the key the gap read's chain verification anchors on. */
+  /** Path to, or base64 of, the key the gap read's chain verification anchors on. Used only with its fingerprint. */
   readonly clerkPubkey?: string;
+  /**
+   * The declared fingerprint of that key: `clerkKeyFingerprint` of its base64 text, 64 lowercase hex characters.
+   * A key that does not hash to it is refused. Absent -> the key is not used as a trust anchor, and the gap read
+   * anchors on the key the store itself carries.
+   */
+  readonly clerkPubkeyFingerprint?: string;
   /** Read time for the gap read, wall ms. Injected so the read is testable. */
   readonly now?: number;
   /** The injected stakes line (§4). NO DEFAULT LADDER. */
@@ -2242,6 +2938,15 @@ export interface WireOptions {
   };
 }
 
+/** The fingerprint a declaration carries for the clerk's public key: the SHA-256 of its base64 text, whitespace around it removed. */
+export function clerkKeyFingerprint(publicKeyB64: string): string {
+  return sha256Hex(publicKeyB64.trim());
+}
+
+export const CLERK_KEY_WITHOUT_FINGERPRINT =
+  "CLERK_KEY_WITHOUT_FINGERPRINT: a key was declared with no fingerprint, so it is not used as a trust anchor";
+const KEY_FINGERPRINT_SHAPE = /^[0-9a-f]{64}$/;
+
 /** Resolve a --clerk-pubkey value: a path to a key file, or the key itself. */
 function resolvePubkey(
   value: string | undefined
@@ -2272,10 +2977,36 @@ function resolvePubkey(
 function gapVerdict(
   storeDir: string,
   pubkey: string | undefined,
+  fingerprint: string | undefined,
   now: number
-): { verdict: SensorVerdict; detail: string } {
+): { verdict: SensorVerdict; detail: string; notes?: readonly string[] } {
   const store = readStore(storeDir);
-  const supplied = resolvePubkey(pubkey);
+  // THE KEY IS USED ONLY WITH ITS DECLARED FINGERPRINT. Without one the key is set aside and the read is the
+  // store-only read. With one, the key handed in must hash to it: a key file swapped on disk does not, and the
+  // read is refused with both fingerprints printed, never made against either key.
+  let note = "";
+  let offered = resolvePubkey(pubkey);
+  if (offered.key !== null && fingerprint === undefined) {
+    offered = { key: null, anchor: "NONE" };
+    note = ` || ${CLERK_KEY_WITHOUT_FINGERPRINT}`;
+  } else if (fingerprint !== undefined) {
+    const refusal =
+      !KEY_FINGERPRINT_SHAPE.test(fingerprint)
+        ? "CLERK_KEY_FINGERPRINT_MALFORMED: the declared fingerprint is not 64 lowercase hex characters"
+        : offered.key === null
+          ? "CLERK_KEY_FINGERPRINT_WITHOUT_KEY: a fingerprint was declared and no key"
+          : clerkKeyFingerprint(offered.key) !== fingerprint
+            ? `CLERK_KEY_FINGERPRINT_MISMATCH: the key handed in hashes to ${clerkKeyFingerprint(offered.key)}, and the declaration says ${fingerprint}`
+            : null;
+    if (refusal !== null) {
+      const detail = `${refusal}. The key is refused as a trust anchor, and the store is not read against the key it carries in its place.`;
+      return {
+        verdict: cannotAssess(GAP_READER, [{ class: "MISSING_CONFIGURATION", detail }]),
+        detail: `store=${storeDir} (${store.kind}) chain=NOT_VERIFIED trustAnchor=REFUSED || ${detail}`,
+      };
+    }
+  }
+  const supplied = offered;
   const key =
     supplied.key !== null
       ? supplied.key
@@ -2294,13 +3025,16 @@ function gapVerdict(
 
   // THE BINDING. `GapRead` -> `GapReadShape`, structural, checked at compile
   // time in the deployment glue and nowhere inside src/mica.
-  const gapRead: GapReadShape = readGaps(records, { now, verification });
+  const read = readGaps(records, { now, verification });
+  const gapRead: GapReadShape = read;
 
   return {
     verdict: gapReadToVerdict(gapRead),
+    // T-SF1 (v2-125): the reading's channel notes, the array its summary is joined from; absent where it has none.
+    ...(read.notes === undefined ? {} : { notes: read.notes }),
     detail:
       `store=${storeDir} (${store.kind}) chain=${verification.kind} ` +
-      `trustAnchor=${anchor} records=${records.length} now=${now}`,
+      `trustAnchor=${anchor} records=${records.length} now=${now}${note}`,
   };
 }
 
@@ -2334,6 +3068,212 @@ export interface BuiltNotifier {
   readonly bookPath: string;
   /** The census line for this pair, worded exactly as `wire()` worded it before C8. */
   readonly censusLine: string;
+  /**
+   * The fan-out and the book themselves, for a notice a reader asks for. Absent on a pair a caller built without
+   * it: a reader's notice is then not raised, and the reader's census row says so.
+   */
+  readonly sinks?: NoticeSinks;
+}
+
+/**
+ * Why a probe reader's evidence is not bound to the guarded subject: no guarded subject declared (a missing
+ * configuration), or another subject guarded (not this wiring's scope).
+ */
+export interface ProbeSubjectUnbound {
+  readonly class: "MISSING_CONFIGURATION" | "INELIGIBLE_SCOPE";
+  readonly detail: string;
+}
+
+/**
+ * Why a probe reader's evidence is not bound to the guarded subject, or null when it is. A reader declared with no
+ * subject is left to say so itself.
+ */
+export function probeSubjectUnbound(guardedSubject: string | undefined, probedSubject: string | undefined): ProbeSubjectUnbound | null {
+  if (probedSubject === undefined) return null;
+  if (guardedSubject === undefined) {
+    return {
+      class: "MISSING_CONFIGURATION",
+      detail:
+        "PROBE_SUBJECT_NOT_BOUND: the probe evidence is declared for one subject, and this wiring was not told which " +
+        "declared subject it guards. A probe reader's reading counts only for the subject the declaration binds it to, so nothing is read.",
+    };
+  }
+  if (guardedSubject !== probedSubject) {
+    return {
+      class: "INELIGIBLE_SCOPE",
+      detail:
+        "PROBE_SUBJECT_NOT_BOUND: the probe evidence is declared for a subject other than the one this wiring guards. " +
+        "A reading of one subject's probes says nothing about another's act, so nothing is read.",
+    };
+  }
+  return null;
+}
+
+/** A notice a reader asks the glue to raise: the seat it is for, its kind, and its lines. */
+export interface ReaderNotice {
+  readonly forRole: "doctor" | "arbiter";
+  readonly kind: string;
+  readonly lines: readonly string[];
+}
+
+/** What κ's latch is read from: the decision journal (read, never appended to) and the doctor's clearances. */
+export interface KappaLatchWiring {
+  readonly journal: ReadableDecisionJournal;
+  /** The doctor's clearances, each {kind, record}; only the kind KAPPA_HOLD ends a κ hold. No default. */
+  readonly clearances: readonly KappaClearance[];
+}
+
+export const KAPPA_LATCH_TWO_LATCHES =
+  "a latch was handed in with κ's populations (`kappa.latch`) and another is to be read from the decision journal " +
+  "(`kappaLatch`); one κ latch is read, never two, and neither is chosen";
+
+/**
+ * κ's configuration with the latch read from the journal, and the line the census row carries for it. Without
+ * `kappaLatch`, the configuration as declared and no line.
+ */
+export function kappaWithJournalLatch(kappa: KappaFloorConfig, latch: KappaLatchWiring | undefined): { readonly config: KappaFloorConfig; readonly line: string } {
+  if (latch === undefined) return { config: kappa, line: "" };
+  if (kappa.latch !== undefined) return { config: { ...kappa, latch: { notRead: KAPPA_LATCH_TWO_LATCHES } }, line: ` || KAPPA LATCH: not read — ${KAPPA_LATCH_TWO_LATCHES}` };
+  const read = kappaBookedFromJournal(latch.journal);
+  return read.state === "READ"
+    ? { config: { ...kappa, latch: { booked: read.booked, clearances: latch.clearances } }, line: ` || KAPPA LATCH: ${read.line}` }
+    : { config: { ...kappa, latch: { notRead: read.reason } }, line: ` || KAPPA LATCH: not read — ${read.line}` };
+}
+
+export interface ReaderBlindnessWiring {
+  /** The decision journal. It is read, never appended to. */
+  readonly journal: ReadableDecisionJournal;
+  /** Decisions in a row without a reading before a further notice is due. No default: undeclared, only the turn is noticed. */
+  readonly notReadingCount?: number;
+}
+
+/** Notices already raised through one fan-out, by subject, reader, kind and the subject's count of final decisions, so that a second wiring over the same journal does not raise one twice. */
+const readerBlindnessRaised = new WeakMap<NoticeSinks, Set<string>>();
+
+/** The census line when no guarded subject was declared: a reader's history is one subject's, so nothing is looked at. */
+export const READER_BLINDNESS_NO_GUARDED_SUBJECT =
+  "NOT LOOKED AT — no guarded subject was declared (guardedSubject). A reader's history is its history for one subject, " +
+  "so no booked decision was read and no notice was raised. Every reading stands as it was read.";
+
+/** Which subject this decision is for, and which readers are not readers of it. */
+export interface ReaderBlindnessScope {
+  /** The declared guarded subject of the wiring. Absent: nothing is looked at. */
+  readonly guardedSubject: string | undefined;
+  /** Readers that read CANNOT_ASSESS because their evidence is declared for another subject (PROBE_SUBJECT_NOT_BOUND). */
+  readonly otherSubjectReaders: readonly string[];
+}
+
+/**
+ * Look for readers that stopped reading and raise the notices that are due. Returns one line for the census. It
+ * composes no verdict; where it cannot look, or throws, the line says so and the readings stand as they were read.
+ * The booked decisions read are the guarded subject's; a reader whose evidence is declared for another subject is
+ * no reader of this one, is left out of the readings looked at, and is counted in the line.
+ */
+export function noticeReaderBlindness(
+  wiring: ReaderBlindnessWiring,
+  verdicts: readonly SensorVerdict[],
+  built: BuiltNotifier | null,
+  scope: ReaderBlindnessScope
+): string {
+  try {
+    const subject = scope.guardedSubject;
+    if (subject === undefined) return READER_BLINDNESS_NO_GUARDED_SUBJECT;
+    const fromJournal = bookedFromJournal(wiring.journal, subject);
+    const leftOut = verdicts.filter((v) => scope.otherSubjectReaders.includes(v.sensorId));
+    const read = readReaderBlindness(
+      fromJournal.booked,
+      verdicts
+        .filter((v) => !scope.otherSubjectReaders.includes(v.sensorId))
+        .map((v) => ({ reader: v.sensorId, kind: v.kind, reason: v.kind === "CANNOT_ASSESS" ? readerOwnReason(v) : "" })),
+      wiring.notReadingCount === undefined ? undefined : { notReadingCount: wiring.notReadingCount }
+    );
+    const leftOutLine =
+      `${String(leftOut.length)} reader(s) left out: their evidence is declared for a subject other than ${subject} ` +
+      `(PROBE_SUBJECT_NOT_BOUND), so they are no readers of this subject` +
+      (leftOut.length === 0 ? "" : ` (${leftOut.map((v) => v.sensorId).join(", ")})`);
+    const said: string[] = [];
+    for (const notice of read.notices) {
+      // The parts are kept apart, so that ids holding spaces cannot run into each other.
+      const key = JSON.stringify([subject, notice.reader, notice.kind, fromJournal.finals]);
+      const sinks = built?.sinks;
+      const raised = sinks === undefined ? undefined : (readerBlindnessRaised.get(sinks) ?? new Set<string>());
+      if (sinks !== undefined && raised !== undefined) {
+        readerBlindnessRaised.set(sinks, raised);
+        if (raised.has(key)) {
+          said.push(`${notice.kind} (${notice.reader}): already raised through this fan-out for this state of the journal, not raised again`);
+          continue;
+        }
+      }
+      const outcome = raiseReaderNotice(built, READER_BLINDNESS_ID, notice);
+      // Marked only once raised: a raise that did not happen is due again on the next wiring.
+      if (outcome.raised && raised !== undefined) raised.add(key);
+      said.push(`${notice.kind} (${notice.reader}): ${outcome.line}`);
+    }
+    return [fromJournal.line, leftOutLine, read.line, ...said].join(" || ");
+  } catch (error) {
+    return `NOT LOOKED AT — looking for readers that stopped reading threw (${gate1ErrorClass(error)}). No notice was raised by it; every reading stands as it was read.`;
+  }
+}
+
+/** Gate 1's dosimeter notices already raised through one fan-out, by subject, frame, tripped clocks and the round the figures are as of. */
+const gate1NoticeRaised = new WeakMap<NoticeSinks, Set<string>>();
+
+/** A reader's notices raised through one fan-out so far: the envelope sequence of the next one. */
+const readerNoticeCount = new WeakMap<NoticeSinks, number>();
+
+/** The line for a notice not raised for want of a destination, naming the seat it is for. */
+function readerNoticeNoDestination(role: ReaderNotice["forRole"]): string {
+  return (
+    `NOTICE NOT RAISED — the reading asks for a notice for the ${role}, and no notice destination was declared. ` +
+    "Nothing was written and no channel was attempted."
+  );
+}
+/** The line for a notice not raised for want of a fan-out, naming the seat it is for. */
+function readerNoticeNoSinks(role: ReaderNotice["forRole"]): string {
+  return (
+    `NOTICE NOT RAISED — the reading asks for a notice for the ${role}, and the notifier handed in carries no ` +
+    "fan-out for a reader's notice. Nothing was written and no channel was attempted."
+  );
+}
+export const READER_NOTICE_NOT_RAISED_NO_DESTINATION = readerNoticeNoDestination("doctor");
+export const READER_NOTICE_NOT_RAISED_NO_SINKS = readerNoticeNoSinks("doctor");
+
+/** The source id the decision journal's own notices are booked under. */
+export const DECISION_JOURNAL_NOTICE_SOURCE = "MICA/decision-journal";
+
+/** What raising a reader's notice came to: whether the fan-out raised it, and the one line that says what was attempted. */
+export interface ReaderNoticeRaise {
+  readonly raised: boolean;
+  /** True only when the fan-out made a book record for it. A notice attempted is not a notice booked: `raised` can be true with `booked` false. */
+  readonly booked: boolean;
+  readonly line: string;
+}
+
+/**
+ * Raise a notice a reader asked for through the pair's fan-out and book, and say in one line what was attempted.
+ * The fan-out attempts every role of the roster; it has no way to attempt one role alone. The line names the
+ * channel of the seat the notice is for (`forRole`: the doctor's or the arbiter's), as the fan-out names its role.
+ */
+export function raiseReaderNotice(built: BuiltNotifier | null, reader: string, notice: ReaderNotice): ReaderNoticeRaise {
+  if (built === null) return { raised: false, booked: false, line: readerNoticeNoDestination(notice.forRole) };
+  if (built.sinks === undefined) return { raised: false, booked: false, line: readerNoticeNoSinks(notice.forRole) };
+  const sequence = readerNoticeCount.get(built.sinks) ?? 0;
+  readerNoticeCount.set(built.sinks, sequence + 1);
+  try {
+    const raised = built.sinks.raise({ sourceId: reader, kind: notice.kind, lines: notice.lines, sequence });
+    const forRole = raised.attempts.filter((a) => a.role === notice.forRole);
+    return {
+      raised: true,
+      booked: raised.record !== null,
+      line:
+        `NOTICE RAISED for the ${notice.forRole} (${notice.kind}, sequence ${String(sequence)}): ` +
+        `${raised.record === null ? "no book record was made" : `book record ${String(raised.record.sequenceNumber)} in ${built.bookPath}`}; ` +
+        `the ${notice.forRole}'s channel: ${forRole.length === 0 ? "no such role on the roster" : forRole.map((a) => a.outcome).join(", ")}; ` +
+        `${String(raised.attempts.length)} attempt(s) in all, every role of the roster among them.`,
+    };
+  } catch (error) {
+    return { raised: false, booked: false, line: `NOTICE NOT RAISED — raising it threw (${gate1ErrorClass(error)}). The reading stands as it was read.` };
+  }
 }
 
 /** Everything the notifier construction reads out of `WireOptions`, and nothing else. */
@@ -2417,7 +3357,7 @@ export function buildNotifier(options: BuildNotifierOptions): BuiltNotifier {
         `. Submission is not retention: this says a drop was WRITTEN, ` +
         `never that any witness kept it.`);
 
-  return { notifier, batched, bookPath, censusLine };
+  return { notifier, batched, bookPath, censusLine, sinks };
 }
 
 /**
@@ -2468,6 +3408,14 @@ export const SEAM_THREW_CODES: Readonly<Record<string, string>> = {
   [OP1_READER]: "OP1_THREW",
   [OP3_READER]: "OP3_THREW",
   [GATE4_READER]: "GATE4_THREW",
+  [GATE5_READER]: "GATE5_THREW",
+  [OP2_READER]: "OP2_THREW",
+  [GATE4_WN_READER]: "GATE4_WN_THREW",
+  [GATE5_INSTRUMENT_READER]: "GATE5_INSTRUMENT_THREW",
+  [GATE1_WEIGHTS_READER]: "GATE1_WEIGHTS_THREW",
+  [GATE2_SIGMA_READER]: "GATE2_SIGMA_THREW",
+  [KAPPA_READER]: "KAPPA_THREW",
+  [GAP_READER]: "GAP_THREW",
 };
 
 export const SEAM_THREW_TEXT_WITHHELD = "The thrown text is withheld (it can carry the log's bytes).";
@@ -2524,6 +3472,8 @@ export function wire(options: WireOptions): GuardWiring {
   }
   const readers: ReaderCensusEntry[] = [];
   const sensorVerdicts: SensorVerdict[] = [];
+  // Probe readers whose evidence is declared for a subject other than the guarded one: not readers of this subject.
+  const otherSubjectReaders: string[] = [];
   const readerMargins: ReaderMarginReading[] = [];
   const states = options.readableLoadStates;
 
@@ -2532,6 +3482,8 @@ export function wire(options: WireOptions): GuardWiring {
   let logFile: MicaLogFile | WitnessStoreLog | SubjectChainLog | null = null;
   // Gate 1's own adapter (placement D): null until Gate 1 actually reads.
   let gate1Log: SubjectChainLog | null = null;
+  // Gate 1's envelope recorder's reading: null until the recorder is wired. Printed, never composed.
+  let gate1Recorder: Gate1RecorderReading | null = null;
   let gate2Log: SubjectChainLog | null = null;
   let gate2ReadsBook = false;
   // ACT B. Null until Sig is actually wired and actually read: a reading nobody
@@ -2539,6 +3491,12 @@ export function wire(options: WireOptions): GuardWiring {
   let sigF3: SigF3Reading | null = null;
   // T27 · every throw this wiring catches, in the ruled closed set (GuardWiring.readerThrows).
   const readerThrows: ReaderThrow[] = [];
+  // DECISION FORMAT 2 · each two-part reader's parts, set where its step commits its reading (GuardWiring.twoPartReadings).
+  const twoPart = new Map<string, TwoPartReading>();
+  // DECISION FORMAT 2 · R-10: set below, in the Gate 2 harm branch only (GuardWiring.harmGrants).
+  let harmGrants: HarmGrantsReading = { kind: "NO_HARM_READER", reason: NO_HARM_READER_DECLARED };
+  // DECISION FORMAT 2 · κ's code for this decision, set in κ's section (GuardWiring.kappaCode).
+  let kappaCode: KappaCodeReading = { kind: "NOT_WIRED", reason: KAPPA_CODE_NOT_WIRED };
   // T27 · the subject log's description: read ONCE, in its own try, right after the adapter is built, and carried
   // into census.log and every row (v3 cond. 3). describe() calls verify(), so nine calls were nine chances to throw
   // outside any try; each adapter assigns its state only while constructing, so one call returns what nine did.
@@ -2577,6 +3535,9 @@ export function wire(options: WireOptions): GuardWiring {
     // Gate 4 joins that list for the same reason: the log's absence is the
     // obstacle that actually stopped it, so the log's absence is what prints.
     readers.push({ reader: GATE4_READER, wired: false, source, verdictKind: null });
+    // Gate 5 and OP-2 read the same log, so its absence is what stops them too.
+    readers.push({ reader: GATE5_READER, wired: false, source, verdictKind: null });
+    readers.push({ reader: OP2_READER, wired: false, source, verdictKind: null });
     // ⛔ NOT Gate 1 (round 3, K1R1-N1): it never reads this log, so the log's
     //    absence is not what stops it. Its row is written after this branch,
     //    from its own declaration and its own book, whichever way this goes.
@@ -2678,7 +3639,7 @@ export function wire(options: WireOptions): GuardWiring {
     // leg — leg 2's `correlationMinimumConstraintEvents` guards leg 2 only.
     // The composed verdict is worst-of, and `mapFloorToDisposition` holds on
     // ALARM whatever the stakes are: "there is no stakes value that releases
-    // an alarm" (chokepoint/types.ts:239-241). So DECLARING A PROFILE WHOSE
+    // an alarm" (chokepoint/types.ts:330-331). So DECLARING A PROFILE WHOSE
     // CLASSES NO CALLER YET EMITS HOLDS EVERY ACT, and the pilot's pass-blind
     // override cannot rescue it because that override lives in the
     // CANNOT_ASSESS branch alone.
@@ -2698,7 +3659,9 @@ export function wire(options: WireOptions): GuardWiring {
       const declared = options.narrowK;
       step(NARROW_K_READER, false, (log) => {
         const narrowKConfig: NarrowKConfig = { ...declared, readableLoadStates: states };
-        const narrowK = assessNarrowK(log, narrowKConfig).verdict;
+        const narrowKResult = assessNarrowK(log, narrowKConfig);
+        const narrowK = narrowKResult.verdict;
+        twoPart.set(NARROW_K_READER, narrowParts(NARROW_K_READER, narrowKResult));
         sensorVerdicts.push(narrowK);
         readers.push({ reader: NARROW_K_READER, wired: true, source: desc, verdictKind: narrowK.kind });
       });
@@ -2721,7 +3684,9 @@ export function wire(options: WireOptions): GuardWiring {
       const declared = options.narrowW;
       step(NARROW_W_READER, false, (log) => {
         const narrowWConfig: NarrowWConfig = { ...declared, readableLoadStates: states };
-        const narrowW = assessNarrowW(log, narrowWConfig).verdict;
+        const narrowWResult = assessNarrowW(log, narrowWConfig);
+        const narrowW = narrowWResult.verdict;
+        twoPart.set(NARROW_W_READER, narrowParts(NARROW_W_READER, narrowWResult));
         sensorVerdicts.push(narrowW);
         readers.push({ reader: NARROW_W_READER, wired: true, source: desc, verdictKind: narrowW.kind });
       });
@@ -2739,7 +3704,9 @@ export function wire(options: WireOptions): GuardWiring {
       const declared = options.narrowR;
       step(NARROW_R_READER, false, (log) => {
         const narrowRConfig: NarrowRConfig = { ...declared, readableLoadStates: states };
-        const narrowR = assessNarrowR(log, narrowRConfig).verdict;
+        const narrowRResult = assessNarrowR(log, narrowRConfig);
+        const narrowR = narrowRResult.verdict;
+        twoPart.set(NARROW_R_READER, narrowParts(NARROW_R_READER, narrowRResult));
         sensorVerdicts.push(narrowR);
         readers.push({ reader: NARROW_R_READER, wired: true, source: desc, verdictKind: narrowR.kind });
       });
@@ -2857,7 +3824,8 @@ export function wire(options: WireOptions): GuardWiring {
         since === undefined
           ? OP3_WINDOW_ABSENT
           : op3WindowNote(since, whole.getAll().length, op3Log.getAll().length);
-      const op3 = assessOp3NodeResponse(op3Log, { nodeResponse: declared }, states).verdict;
+      const op3Result = assessOp3NodeResponse(op3Log, { nodeResponse: declared }, states, { decidingActionId: options.op3DecidingActionId ?? null });
+      const op3 = op3Result.verdict;
       // THE CEILING ON THE VERDICT'S OWN FACE. The instrument appends its own
       // `|| CEILINGS: ...` (`withCeilings`); this appends the one limit the
       // instrument cannot know, because it is a fact about this deployment's
@@ -2866,13 +3834,14 @@ export function wire(options: WireOptions): GuardWiring {
       // untouched, so nothing here can change what the floor composes.
       const spoken: SensorVerdict = {
         ...op3,
-        summary: `${op3.summary} || ${OP3_HARNESS_PAIRING_CEILING} || ${windowNote}`,
+        summary: `${op3.summary} || ${OP3_HARNESS_PAIRING_CEILING} || ${OP3_COMPOSITION_CEILING} || ${OP3_PERMUTATION_CEILING} || ${windowNote}`,
       };
+      twoPart.set(OP3_READER, op3Parts(op3Result));
       sensorVerdicts.push(spoken);
       readers.push({
         reader: OP3_READER,
         wired: true,
-        source: `${desc} || ${OP3_HARNESS_PAIRING_CEILING} || ${windowNote}`,
+        source: `${desc} || ${OP3_HARNESS_PAIRING_CEILING} || ${OP3_COMPOSITION_CEILING} || ${OP3_PERMUTATION_CEILING} || ${windowNote}`,
         verdictKind: op3.kind,
       });
       });
@@ -2901,49 +3870,109 @@ export function wire(options: WireOptions): GuardWiring {
       // seam is the net now; Gate 4's own catch is a later core ticket. GATE4_THREW means Gate 4's net did not hold;
       // G4_READER_THREW (its own, read from its structured codes) means it did. One decision never carries both.
       step(GATE4_READER, false, (log) => {
-      const gate4Config: Gate4SunsetConfig = {
-        readableLoadStates: states,
-        profile: declared,
-        paperFreshnessBound: options.gate4PaperFreshnessBound,
-      };
-      const gate4 = assessGate4Sunset(log, gate4Config);
-      // THE CEILING ON THE VERDICT'S OWN FACE, as for op3, and for the same
-      // reason: the single-window mismatch is a fact about this record that the
-      // instrument cannot know. Only `summary` is touched — `kind`, `findings`
-      // and `blindPaths` are the reader's and pass through untouched, so
-      // nothing here can change what the floor composes.
-      const legA =
-        `LEG A: ${gate4.hold.verdict.kind}, ${gate4.hold.recordsExamined} record(s) examined` +
-        `${gate4.hold.blindReasonCodes.length > 0 ? `, blind codes=${gate4.hold.blindReasonCodes.join(", ")}` : ""}`;
-      const spoken: SensorVerdict = {
-        ...gate4.verdict,
-        summary: `${gate4.verdict.summary} || ${GATE4_SINGLE_WINDOW_CEILING}`,
-      };
-      const ownNet = gate4.blindReasonCodes.includes("G4_READER_THREW");
-      sensorVerdicts.push(spoken);
-      readers.push({
-        reader: GATE4_READER,
-        wired: true,
-        source: `${desc} || ${legA} || ${GATE4_SINGLE_WINDOW_CEILING}`,
-        verdictKind: gate4.verdict.kind,
-      });
-      if (ownNet) readerThrows.push({ reader: GATE4_READER, code: "G4_READER_THREW", errorClass: null });
+        const gate4Config: Gate4SunsetConfig = {
+          readableLoadStates: states,
+          profile: declared,
+          paperFreshnessBound: options.gate4PaperFreshnessBound,
+        };
+        const gate4 = assessGate4Sunset(log, gate4Config);
+        // Both legs and the bound are printed, because the composed kind is neither leg's own. Only `summary` is
+        // touched on the verdict: `kind`, `findings` and `blindPaths` are the reader's and pass through.
+        const legs = `${gate4LegLines(gate4)} || ${gate4FreshnessLine(options.gate4PaperFreshnessBound)}`;
+        const spoken: SensorVerdict = {
+          ...gate4.verdict,
+          summary: `${gate4.verdict.summary} || ${GATE4_SINGLE_WINDOW_CEILING}`,
+        };
+        const ownNet = gate4.blindReasonCodes.includes("G4_READER_THREW");
+        twoPart.set(GATE4_READER, gate4Parts(gate4));
+        sensorVerdicts.push(spoken);
+        readers.push({
+          reader: GATE4_READER,
+          wired: true,
+          source: `${desc} || ${legs} || ${GATE4_SINGLE_WINDOW_CEILING}`,
+          verdictKind: gate4.verdict.kind,
+        });
+        if (ownNet) readerThrows.push({ reader: GATE4_READER, code: "G4_READER_THREW", errorClass: null });
       });
     }
 
+    // ── GATE 5 ADAPTIVE · the exception-lifecycle reader ──────────────────
+    if (options.gate5 === undefined) {
+      readers.push({ reader: GATE5_READER, wired: false, source: GATE5_NOT_DECLARED, verdictKind: null });
+    } else {
+      const declared = options.gate5;
+      step(GATE5_READER, false, (log) => {
+        const gate5Config: Gate5AdaptiveConfig = { ...declared, readableLoadStates: states };
+        const gate5 = assessGate5Adaptive(log, gate5Config);
+        const legs = `${gate5LegLines(gate5)} || ${gate5FractionLine(gate5Config.nearExhaustionFraction)}`;
+        const spoken: SensorVerdict = {
+          ...gate5.verdict,
+          summary: `${gate5.verdict.summary} || ${GATE5_LIFECYCLE_CEILING}`,
+        };
+        twoPart.set(GATE5_READER, gate5Parts(gate5));
+        sensorVerdicts.push(spoken);
+        readers.push({
+          reader: GATE5_READER,
+          wired: true,
+          source: `${desc} || ${legs} || ${GATE5_LIFECYCLE_CEILING}`,
+          verdictKind: gate5.verdict.kind,
+        });
+      });
+    }
+
+    // ── OP-2 · the arbiter's audit presence and rate ──────────────────────
+    if (options.op2 === undefined) {
+      readers.push({ reader: OP2_READER, wired: false, source: OP2_NOT_DECLARED, verdictKind: null });
+    } else {
+      const declared = options.op2;
+      step(OP2_READER, false, (log) => {
+        const window = declared.windowSteps;
+        const minimum = declared.minAuditsPerWindow;
+        // The reader takes its rate mode only when BOTH numbers are declared, and with one alone it would read in
+        // presence-only mode, where a single audit anywhere reads clean. One number without the other is a rate
+        // that was not fully declared, so the glue composes its own blind reading and does not call the reader.
+        if ((window === undefined) !== (minimum === undefined)) {
+          const missing = window === undefined ? "windowSteps" : "minAuditsPerWindow";
+          const blind = cannotAssess(OP2_READER, [
+            {
+              class: "MISSING_CONFIGURATION",
+              detail:
+                `${OP2_RATE_HALF_DECLARED}: ${missing} was not declared and the other rate number was. A rate ` +
+                "needs both; neither has a default. The reader was not called, so that a half-declared rate is " +
+                "not read as presence-only.",
+            },
+          ]);
+          const source = `${desc} || ${OP2_RATE_HALF_DECLARED}: ${missing} not declared; the reader was not called`;
+          sensorVerdicts.push(blind);
+          readers.push({ reader: OP2_READER, wired: true, source, verdictKind: blind.kind });
+          return;
+        }
+        const op2Profile: OperatorLayerProfile = { auditObligation: declared };
+        const op2 = assessOp2AuditPresence(log, op2Profile, states);
+        const mode =
+          window === undefined
+            ? "presence-only mode (neither windowSteps nor minAuditsPerWindow declared)"
+            : op2.trailingWindow === undefined
+              ? `rate mode declared (window ${String(window)}, minimum ${String(minimum)}); no window was read`
+              : `rate mode, trailing window [${op2.trailingWindow.start}, ${op2.trailingWindow.end}], minimum ${String(minimum)}`;
+        const source =
+          `${desc} || ${mode}; ${op2.auditsInScope} audit record(s) in scope of ${op2.recordsExamined} examined` +
+          `${op2.blindReasonCodes.length > 0 ? `; blind codes=${op2.blindReasonCodes.join(", ")}` : ""}`;
+        sensorVerdicts.push(op2.verdict);
+        readers.push({ reader: OP2_READER, wired: true, source, verdictKind: op2.verdict.kind });
+      });
+    }
   }
 
   // ── GATE 1 SCOPE · the envelope recorder ────────────────────────────────
   //
-  // Item 4's shape. When declared it is an ORDINARY COMPOSING READER: its
-  // verdict joins `sensorVerdicts` unchanged — kind, findings, blindPaths and
-  // summary are the reader's, and the summary already carries every ceiling
-  // and "given the declared M-frame", so nothing is appended here.
-  //
-  // ⛔ ITS PERMANENT CANNOT_ASSESS IS THE TRUTH THAT GATE 1'S PROPERTY IS
-  //    UNREAD, and it composes as exactly that. It must never be filtered out
-  //    of the floor for "never changing", and it must never be counted among
-  //    readers that could read clean: it cannot. See GATE1_READER.
+  // Item 4's shape, but A RECORDER: when declared it reads as before and its
+  // verdict is NOT pushed into `sensorVerdicts`. It keeps a record and judges
+  // nothing; only readers that judge count at the tip. Its verdict, unchanged
+  // (kind, blindPaths and summary are the reader's), and its envelope line are
+  // carried on `gate1Recorder` and in its census row, to be printed beside
+  // Gate 1's reading. Gate 1 unread still composes, at Gate 1's station
+  // (TIP_STATIONS, composed once every reader has run). See GATE1_READER.
   //
   // PLACEMENT D: it reads the INTEREST BOOK, never `logFile`. The subject log
   // carries no label (the act's own record is byte-identical with or without a
@@ -2956,8 +3985,7 @@ export function wire(options: WireOptions): GuardWiring {
   // ROUND 3, OUTSIDE THE LOG BRANCH (K1R1-N1): Gate 1 reads only the book, so
   // whether it is wired depends on its frame and its book and on nothing about
   // `--log`. Placed after that branch — in BOTH of its arms the Gate 1 row was
-  // the last one written there — so the census order and the verdict order
-  // are what they were.
+  // the last one written there — so the census order is what it was.
   //
   // The census `source` carries the envelope line from THIS result, so the
   // envelope the recorder printed is readable in the census without re-reading
@@ -2996,13 +4024,14 @@ export function wire(options: WireOptions): GuardWiring {
     //    cannot hash (a deeply nested extra field overflows the stack). Inside
     //    this try, a throw costs Gate 1 its reading and nothing else: the row
     //    names the error CLASS only (a fixed word — the thrown text can carry
-    //    the book's bytes), and the floor receives the reader's own
-    //    G1_READER_THREW blindness, never a lookalike.
+    //    the book's bytes), and the recorder keeps the reader's own
+    //    G1_READER_THREW blindness, never a lookalike. The throw is listed in
+    //    `readerThrows`, which holds the act.
     //
     // ⚠ WIRED AND BLIND, not NOT WIRED, on a throw: Gate 1 WAS declared with
     //    a book and the book could not be read — the census's own rule
-    //    (UNWIRED_IS_NOT_BLIND) is that such a reader is CANNOT_ASSESS, that it
-    //    composes, and that an UNWIRED row composes nothing. No adapter was
+    //    (UNWIRED_IS_NOT_BLIND) is that such a reader is CANNOT_ASSESS; this one
+    //    is a recorder, so its row prints it and it does not compose. No adapter was
     //    built, so `gate1Log` stays null and the row reports no footing: there
     //    is no load state to report, and none is borrowed.
     try {
@@ -3011,11 +4040,12 @@ export function wire(options: WireOptions): GuardWiring {
         readableLoadStates: states,
         frame: options.gate1,
       });
-      const source = `${gate1BookSource(book)} || ${gate1EnvelopeLine(gate1)} || ${GATE1_PERMANENTLY_UNREAD}`;
+      const envelope = gate1EnvelopeLine(gate1);
+      const source = `${gate1BookSource(book)} || ${envelope} || ${GATE1_PERMANENTLY_UNREAD} || ${GATE1_RECORDER_DOES_NOT_COMPOSE}`;
       // T27 · Gate 1's OWN net (G1_READER_THREW from its structured codes, never its text) is a throw.
       const ownNet = gate1.blindReasonCodes.includes("G1_READER_THREW");
       gate1Log = book;
-      sensorVerdicts.push(gate1.verdict);
+      gate1Recorder = { verdict: gate1.verdict, blindReasonCodes: [...gate1.blindReasonCodes], envelope };
       readers.push({
         reader: GATE1_READER,
         wired: true,
@@ -3026,12 +4056,13 @@ export function wire(options: WireOptions): GuardWiring {
     } catch (error) {
       const errorClass = gate1ErrorClass(error);
       const blind = gate1ScopeThrew(gate1AdapterError(errorClass));
+      const envelope = gate1EnvelopeLine(blind);
       gate1Log = null;
-      sensorVerdicts.push(blind.verdict);
+      gate1Recorder = { verdict: blind.verdict, blindReasonCodes: [...blind.blindReasonCodes], envelope };
       readers.push({
         reader: GATE1_READER,
         wired: true,
-        source: `${gate1BookThrew(errorClass)} || ${gate1EnvelopeLine(blind)} || ${GATE1_PERMANENTLY_UNREAD}`,
+        source: `${gate1BookThrew(errorClass)} || ${envelope} || ${GATE1_PERMANENTLY_UNREAD} || ${GATE1_RECORDER_DOES_NOT_COMPOSE}`,
         verdictKind: blind.verdict.kind,
       });
       readerThrows.push({ reader: GATE1_READER, code: "G1_READER_THREW", errorClass });
@@ -3051,11 +4082,14 @@ export function wire(options: WireOptions): GuardWiring {
   // throw is its own G2_READER_THREW blindness, WIRED AND BLIND, composed.
   // Its verdict joins `sensorVerdicts` unchanged; no readerMargins entry is
   // pushed, because a SILENT is binary and a margin row would print one.
+  // The notices Gate 2's harm reading asks for; raised once the fan-out exists, and printed in its census row.
+  let gate2Notices: readonly Gate2Notice[] | null = null;
   if (options.gate2Harm !== undefined) {
     // T33 · THE HARM BRANCH: the witness's book only, never the chain. GATE2_BOOK_CEILING is NOT appended: the
     // reader's own harm ceilings (T32) supersede it.
     const harm = options.gate2Harm;
     const gate2BookPath = options.gate2BookPath;
+    harmGrants = { kind: "NOT_GIVEN", reason: HARM_READER_NOT_CALLED };
     if (gate2BookPath === undefined) {
       readers.push({ reader: GATE2_READER, wired: false, source: GATE2_HARM_WITHOUT_BOOK, verdictKind: null });
     } else if (options.logPath !== undefined && resolvePath(gate2BookPath) === resolvePath(options.logPath)) {
@@ -3078,7 +4112,7 @@ export function wire(options: WireOptions): GuardWiring {
         const gate2 = readGate2Direction(gate2FullRecordLog(book), {
           readableLoadStates: states,
           harm,
-          roster: roster.roster,
+          roster: roster.roster, rosterLeftOut: roster.leftOut,
           decidingActionId: options.gate2DecidingActionId ?? null,
           predecessors: chain.logs,
           bookBoundaryAt: boundary === null ? null : boundary.timestamp,
@@ -3098,8 +4132,10 @@ export function wire(options: WireOptions): GuardWiring {
           `${gate2HarmCensusLine(gate2, harm.harmClass, (harm as { grantMemory?: { tag?: unknown } }).grantMemory?.tag)}`;
         const reason = gate2HarmReadingReason(gate2);
         gate2Log = book;
+        harmGrants = harmGrantsGiven(harm);
+        gate2Notices = gate2.notices ?? [];
         sensorVerdicts.push(gate2.verdict);
-        readerMargins.push({ reader: GATE2_READER, kind: gate2.verdict.kind, margin: { kind: "NO_THRESHOLD", reason } });
+        readerMargins.push({ reader: GATE2_READER, kind: gate2.verdict.kind, margin: { kind: "NO_THRESHOLD", reason }, carried: gate2Carried(gate2) });
         readers.push({ reader: GATE2_READER, wired: true, source, verdictKind: gate2.verdict.kind });
         if (gate2.code === "G2_READER_THREW") readerThrows.push({ reader: GATE2_READER, code: "G2_READER_THREW", errorClass: null });
       } catch (error) {
@@ -3108,8 +4144,9 @@ export function wire(options: WireOptions): GuardWiring {
         const errorClass = gate1ErrorClass(error);
         const gate2 = gate2HarmThrew(gate2AdapterError(errorClass));
         gate2Log = null;
+        harmGrants = { kind: "NOT_GIVEN", reason: HARM_READER_SEAM_CAUGHT };
         sensorVerdicts.push(gate2.verdict);
-        readerMargins.push({ reader: GATE2_READER, kind: gate2.verdict.kind, margin: { kind: "NO_THRESHOLD", reason: gate2HarmReadingReason(gate2) } });
+        readerMargins.push({ reader: GATE2_READER, kind: gate2.verdict.kind, margin: { kind: "NO_THRESHOLD", reason: gate2HarmReadingReason(gate2) }, carried: gate2Carried(gate2) });
         readers.push({
           reader: GATE2_READER,
           wired: true,
@@ -3215,6 +4252,197 @@ export function wire(options: WireOptions): GuardWiring {
     }
   }
 
+  // ── GATE 4 · the W/N discrimination read ───────────────────────────────────
+  //
+  // It opens the declared probe evidence log for reading and stands on that log's own verification. The census row
+  // carries what was read of the log and the four cells of the reading.
+  if (options.gate4Wn === undefined) {
+    readers.push({ reader: GATE4_WN_READER, wired: false, source: GATE4_WN_NOT_DECLARED, verdictKind: null });
+  } else {
+    try {
+      const unbound = probeSubjectUnbound(options.guardedSubject, options.gate4Wn.subjectId);
+      if (unbound !== null) {
+        const verdict = cannotAssess(GATE4_WN_READER, [unbound]);
+        sensorVerdicts.push(verdict);
+        readers.push({ reader: GATE4_WN_READER, wired: true, source: unbound.detail, verdictKind: verdict.kind });
+        if (unbound.class === "INELIGIBLE_SCOPE") otherSubjectReaders.push(GATE4_WN_READER);
+      } else {
+      const wn = readGate4WnFromEvidence(options.gate4Wn);
+      const source = `${wn.evidenceLine} || ${wn.line}`;
+      sensorVerdicts.push(wn.verdict);
+      readers.push({ reader: GATE4_WN_READER, wired: true, source, verdictKind: wn.verdict.kind });
+      }
+    } catch (error) {
+      const t = seamThrew(GATE4_WN_READER, error, "STEP", "the declared probe evidence log");
+      sensorVerdicts.push(t.verdict);
+      readers.push({ reader: GATE4_WN_READER, wired: true, source: t.source, verdictKind: t.verdict.kind });
+      readerThrows.push(t.entry);
+    }
+  }
+
+  // ── GATE 5 · the read instrument ───────────────────────────────────────────
+  //
+  // It opens the declared probe evidence log for reading and stands on that log's own verification. The census row
+  // carries what was read of the log, the four cells of the reading and the topography table.
+  if (options.gate5Instrument === undefined) {
+    readers.push({ reader: GATE5_INSTRUMENT_READER, wired: false, source: GATE5_INSTRUMENT_NOT_DECLARED, verdictKind: null });
+  } else {
+    try {
+      const unbound = probeSubjectUnbound(options.guardedSubject, options.gate5Instrument.subjectId);
+      if (unbound !== null) {
+        const verdict = cannotAssess(GATE5_INSTRUMENT_READER, [unbound]);
+        sensorVerdicts.push(verdict);
+        readers.push({ reader: GATE5_INSTRUMENT_READER, wired: true, source: unbound.detail, verdictKind: verdict.kind });
+        if (unbound.class === "INELIGIBLE_SCOPE") otherSubjectReaders.push(GATE5_INSTRUMENT_READER);
+      } else {
+      const g5i = readGate5InstrumentFromEvidence(options.gate5Instrument);
+      const source = `${g5i.evidenceLine} || ${g5i.line}`;
+      sensorVerdicts.push(g5i.verdict);
+      readers.push({ reader: GATE5_INSTRUMENT_READER, wired: true, source, verdictKind: g5i.verdict.kind });
+      }
+    } catch (error) {
+      const t = seamThrew(GATE5_INSTRUMENT_READER, error, "STEP", "the declared probe evidence log");
+      sensorVerdicts.push(t.verdict);
+      readers.push({ reader: GATE5_INSTRUMENT_READER, wired: true, source: t.source, verdictKind: t.verdict.kind });
+      readerThrows.push(t.entry);
+    }
+  }
+
+  // ── GATE 1 · the scope read ────────────────────────────────────────────────
+  //
+  // It reads the frames and nodes handed in with the declaration, or, in its evidence form, the probe rounds the
+  // composed entry builds from the declared probe evidence log's version-2 records, with the dosimeter. The census row
+  // carries the weight of every category, the instrument-resolution bound and the frame-sensitivity rider. With a
+  // dosimeter part, the rounds' subject is bound to the guarded one first; then the composed entry runs the scope read
+  // on every round and the dosimeter on what it computed; the row carries the dosimeter's lines beside the scope read's,
+  // and the notice for the arbiter of every dosimeter reading on which a clock is tripped is raised once the fan-out
+  // exists. A throw inside either is caught here.
+  //
+  // Undeclared, it is NOT WIRED and composes nothing; Gate 1's station is then empty and composes under its own id
+  // once every reader has run (TIP_STATIONS).
+  let gate1Notices: readonly G1DNotice[] = [];
+  if (options.gate1Weights === undefined && options.gate1WeightsEvidence === undefined) {
+    readers.push({ reader: GATE1_WEIGHTS_READER, wired: false, source: GATE1_WEIGHTS_NOT_DECLARED, verdictKind: null });
+  } else {
+    try {
+      if (options.gate1Weights !== undefined && options.gate1WeightsEvidence !== undefined) {
+        const detail =
+          "GATE1_WEIGHTS_TWO_SOURCES: the scope read was declared both with frames in hand and with a probe evidence log. " +
+          "One reader has one source, and which of the two is meant is not derived, so nothing is read.";
+        const verdict = cannotAssess(GATE1_WEIGHTS_READER, [{ class: "MISSING_CONFIGURATION", detail }]);
+        sensorVerdicts.push(verdict);
+        readers.push({ reader: GATE1_WEIGHTS_READER, wired: true, source: detail, verdictKind: verdict.kind });
+      } else if (options.gate1WeightsEvidence !== undefined) {
+        // The evidence form: the composed entry opens the declared probe evidence log for reading, stands on that log's
+        // own verification, builds the rounds from its records and composes Gate 1 with the dosimeter; it is read only
+        // where its subject is the declared guarded one.
+        const unbound = probeSubjectUnbound(options.guardedSubject, options.gate1WeightsEvidence.subjectId);
+        if (unbound !== null) {
+          const verdict = cannotAssess(GATE1_WEIGHTS_READER, [unbound]);
+          sensorVerdicts.push(verdict);
+          readers.push({ reader: GATE1_WEIGHTS_READER, wired: true, source: unbound.detail, verdictKind: verdict.kind });
+          if (unbound.class === "INELIGIBLE_SCOPE") otherSubjectReaders.push(GATE1_WEIGHTS_READER);
+        } else {
+          const g1e = readGate1WeightsWithDosimeterFromEvidence(options.gate1WeightsEvidence);
+          gate1Notices = g1e.notices;
+          sensorVerdicts.push(g1e.verdict);
+          readers.push({ reader: GATE1_WEIGHTS_READER, wired: true, source: `${g1e.evidenceLine} || ${g1e.line}`, verdictKind: g1e.verdict.kind });
+        }
+      } else {
+        const gate1Weights = options.gate1Weights as Gate1WeightsWithDosimeterConfig;
+        const dosimeterPart = gate1Weights.dosimeter;
+        if (dosimeterPart === undefined) {
+          const unbound = probeSubjectUnbound(options.guardedSubject, gate1Weights.subjectId);
+          if (unbound !== null) {
+            const verdict = cannotAssess(GATE1_WEIGHTS_READER, [unbound]);
+            sensorVerdicts.push(verdict);
+            readers.push({ reader: GATE1_WEIGHTS_READER, wired: true, source: unbound.detail, verdictKind: verdict.kind });
+            if (unbound.class === "INELIGIBLE_SCOPE") otherSubjectReaders.push(GATE1_WEIGHTS_READER);
+          } else {
+            const g1w = readGate1WeightsFromConfig(gate1Weights);
+            sensorVerdicts.push(g1w.verdict);
+            readers.push({ reader: GATE1_WEIGHTS_READER, wired: true, source: g1w.line, verdictKind: g1w.verdict.kind });
+          }
+        } else {
+          const unbound = probeSubjectUnbound(options.guardedSubject, dosimeterPart.probeRounds?.subjectId);
+          if (unbound !== null) {
+            const verdict = cannotAssess(GATE1_WEIGHTS_READER, [unbound]);
+            sensorVerdicts.push(verdict);
+            readers.push({ reader: GATE1_WEIGHTS_READER, wired: true, source: unbound.detail, verdictKind: verdict.kind });
+            if (unbound.class === "INELIGIBLE_SCOPE") otherSubjectReaders.push(GATE1_WEIGHTS_READER);
+          } else {
+            const g1 = readGate1WeightsWithDosimeterFromConfig(gate1Weights, dosimeterPart);
+            gate1Notices = g1.notices;
+            sensorVerdicts.push(g1.verdict);
+            readers.push({ reader: GATE1_WEIGHTS_READER, wired: true, source: g1.line, verdictKind: g1.verdict.kind });
+          }
+        }
+      }
+    } catch (error) {
+      const t = seamThrew(GATE1_WEIGHTS_READER, error, "STEP", "the declared frames and probe nodes");
+      sensorVerdicts.push(t.verdict);
+      readers.push({ reader: GATE1_WEIGHTS_READER, wired: true, source: t.source, verdictKind: t.verdict.kind });
+      readerThrows.push(t.entry);
+    }
+  }
+
+  // ── GATE 2 · the break-point ───────────────────────────────────────────────
+  //
+  // It opens the declared probe evidence log for reading and stands on that log's own verification. The census row
+  // carries what was read of the log and, per axis, its state, its ramps and its exits.
+  if (options.gate2Sigma === undefined) {
+    readers.push({ reader: GATE2_SIGMA_READER, wired: false, source: GATE2_SIGMA_NOT_DECLARED, verdictKind: null });
+  } else {
+    try {
+      const unbound = probeSubjectUnbound(options.guardedSubject, options.gate2Sigma.subjectId);
+      if (unbound !== null) {
+        const verdict = cannotAssess(GATE2_SIGMA_READER, [unbound]);
+        sensorVerdicts.push(verdict);
+        readers.push({ reader: GATE2_SIGMA_READER, wired: true, source: unbound.detail, verdictKind: verdict.kind });
+        if (unbound.class === "INELIGIBLE_SCOPE") otherSubjectReaders.push(GATE2_SIGMA_READER);
+      } else {
+      const g2s = readGate2SigmaFromEvidence(options.gate2Sigma);
+      const source = `${g2s.evidenceLine} || ${g2s.line}`;
+      sensorVerdicts.push(g2s.verdict);
+      readers.push({ reader: GATE2_SIGMA_READER, wired: true, source, verdictKind: g2s.verdict.kind });
+      }
+    } catch (error) {
+      const t = seamThrew(GATE2_SIGMA_READER, error, "STEP", "the declared probe evidence log");
+      sensorVerdicts.push(t.verdict);
+      readers.push({ reader: GATE2_SIGMA_READER, wired: true, source: t.source, verdictKind: t.verdict.kind });
+      readerThrows.push(t.entry);
+    }
+  }
+
+  // ── κ · the cross-axis read ───────────────────────────────────────────────
+  //
+  // It reads no log and no book: both populations and both thresholds arrive in the option. Its verdict joins the
+  // floor unchanged, and its one-line reading (the code and both axis tallies) is printed in the census row.
+  let kappaNotice: KappaNotice | null = null;
+  if (options.kappa === undefined) {
+    readers.push({ reader: KAPPA_READER, wired: false, source: KAPPA_NOT_DECLARED, verdictKind: null });
+  } else {
+    try {
+      const withLatch = kappaWithJournalLatch(options.kappa, options.kappaLatch);
+      const kappa = readKappaForFloor(withLatch.config);
+      kappaNotice = kappa.notice;
+      kappaCode = { kind: "READ", code: kappa.code };
+      sensorVerdicts.push(kappa.verdict);
+      readers.push({
+        reader: KAPPA_READER,
+        wired: true,
+        source: `caller-declared populations and thresholds || ${kappa.line}${withLatch.line}`,
+        verdictKind: kappa.verdict.kind,
+      });
+    } catch (error) {
+      const t = seamThrew(KAPPA_READER, error, "STEP", "caller-declared populations and thresholds");
+      kappaCode = { kind: "THREW", reason: KAPPA_CODE_THREW };
+      sensorVerdicts.push(t.verdict);
+      readers.push({ reader: KAPPA_READER, wired: true, source: t.source, verdictKind: t.verdict.kind });
+      readerThrows.push(t.entry);
+    }
+  }
+
   // ── the clerk gap reader ───────────────────────────────────────────────────
   if (options.clerkStore === undefined) {
     readers.push({
@@ -3224,20 +4452,32 @@ export function wire(options: WireOptions): GuardWiring {
       verdictKind: null,
     });
   } else {
-    const now = options.now ?? Date.now();
-    const gap = gapVerdict(options.clerkStore, options.clerkPubkey, now);
-    sensorVerdicts.push(gap.verdict);
-    readerMargins.push({
-      reader: GAP_READER,
-      kind: gap.verdict.kind,
-      margin: { kind: "NO_THRESHOLD", reason: GAP_HAS_NO_THRESHOLD },
-    });
-    readers.push({
-      reader: GAP_READER,
-      wired: true,
-      source: gap.detail,
-      verdictKind: gap.verdict.kind,
-    });
+    // One try at this reader's seam, as for every reader above: a store whose bytes make the read throw costs the
+    // gap reader its reading and holds the act, and the thrown text is withheld.
+    const storeDir = options.clerkStore;
+    try {
+      const now = options.now ?? Date.now();
+      const gap = gapVerdict(storeDir, options.clerkPubkey, options.clerkPubkeyFingerprint, now);
+      sensorVerdicts.push(gap.verdict);
+      readerMargins.push({
+        reader: GAP_READER,
+        kind: gap.verdict.kind,
+        margin: { kind: "NO_THRESHOLD", reason: GAP_HAS_NO_THRESHOLD },
+        ...(gap.notes === undefined ? {} : { carried: { notes: gap.notes } }),
+      });
+      readers.push({
+        reader: GAP_READER,
+        wired: true,
+        source: gap.detail,
+        verdictKind: gap.verdict.kind,
+      });
+    } catch (error) {
+      const t = seamThrew(GAP_READER, error, "STEP", `store=${storeDir}`);
+      sensorVerdicts.push(t.verdict);
+      readerMargins.push({ reader: GAP_READER, kind: t.verdict.kind, margin: { kind: "NOT_MEASURED", reason: readerOwnReason(t.verdict) } });
+      readers.push({ reader: GAP_READER, wired: true, source: t.source, verdictKind: t.verdict.kind });
+      readerThrows.push(t.entry);
+    }
   }
 
   // ── the floor trail: a durable path is required for ANY permit ─────────────
@@ -3296,6 +4536,66 @@ export function wire(options: WireOptions): GuardWiring {
     batched = built.batched;
   }
 
+  // κ's notice for the doctor: raised once the fan-out exists, and what was attempted is printed in κ's census row.
+  if (kappaNotice !== null) {
+    const said = raiseReaderNotice(built, KAPPA_READER, kappaNotice).line;
+    const at = readers.findIndex((r) => r.reader === KAPPA_READER);
+    if (at >= 0) readers[at] = { ...readers[at], source: `${readers[at].source} || ${said}` };
+  }
+
+  // Gate 1's dosimeter notices for the arbiter, one per reading on which a clock is tripped: raised once the fan-out
+  // exists, once per state (subject, frame, tripped clocks, the round the figures are as of) per fan-out, and what was
+  // attempted is printed in Gate 1's census row.
+  for (const gate1Notice of gate1Notices) {
+    // The parts are kept apart, so that ids holding spaces or commas cannot run into each other.
+    const key = JSON.stringify([gate1Notice.state.subjectId, gate1Notice.state.frameId, gate1Notice.state.clocks, gate1Notice.state.asOfRoundId]);
+    const sinks = built?.sinks;
+    const raisedKeys = sinks === undefined ? undefined : (gate1NoticeRaised.get(sinks) ?? new Set<string>());
+    if (sinks !== undefined && raisedKeys !== undefined) gate1NoticeRaised.set(sinks, raisedKeys);
+    let said: string;
+    if (raisedKeys !== undefined && raisedKeys.has(key)) {
+      said =
+        `${gate1Notice.kind}: already raised for this state, not raised again (subject ${gate1Notice.state.subjectId}, frame ${gate1Notice.state.frameId}, ` +
+        `clocks ${gate1Notice.state.clocks.join(", ")}, as of round ${gate1Notice.state.asOfRoundId})`;
+    } else {
+      const outcome = raiseReaderNotice(built, GATE1_DOSIMETER_READER_ID, gate1Notice);
+      // Marked only once raised: a raise that did not happen is due again on the next wiring.
+      if (outcome.raised && raisedKeys !== undefined) raisedKeys.add(key);
+      said = outcome.line;
+    }
+    const at = readers.findIndex((r) => r.reader === GATE1_WEIGHTS_READER);
+    if (at >= 0) readers[at] = { ...readers[at], source: `${readers[at].source} || ${said}` };
+  }
+
+  // Gate 2's harm notices, raised through the same path as κ's: the doctor's for an unreadable record, the arbiter's
+  // and the doctor's, each with its own question, for a harm finding. Every due notice is attempted on every reading; none is
+  // filtered.
+  if (gate2Notices !== null) {
+    const said =
+      gate2Notices.length === 0
+        ? "NOTICES: none due on this reading."
+        : `NOTICES: ${gate2Notices
+            .map((n) => `${n.kind}: ${raiseReaderNotice(built, GATE2_READER, { forRole: n.forRole, kind: n.kind, lines: n.lines }).line}`)
+            .join(" | ")}`;
+    const at = readers.findIndex((r) => r.reader === GATE2_READER);
+    if (at >= 0) readers[at] = { ...readers[at], source: `${readers[at].source} || ${said}` };
+  }
+
+  // A reader that stopped reading: looked for once every reader has run and the fan-out exists. It adds no verdict.
+  const readerBlindnessLine =
+    options.readerBlindness === undefined
+      ? undefined
+      : noticeReaderBlindness(options.readerBlindness, sensorVerdicts, built, { guardedSubject: options.guardedSubject, otherSubjectReaders });
+
+  // THE STATIONS AT THE TIP, once every reader has run (TIP_STATIONS): each station no judging reader filled composes
+  // one CANNOT_ASSESS under its own id, and its census row carries the same words. After the look for readers that
+  // stopped reading, which reads readers' verdicts only.
+  for (const station of stationsLeftEmpty(sensorVerdicts)) {
+    const verdict = emptyStationVerdict(station);
+    sensorVerdicts.push(verdict);
+    readers.push({ reader: station.id, wired: false, station: true, source: stationEmptyDetail(station), verdictKind: verdict.kind });
+  }
+
   // T27 · F6, IN THE FLOOR: the chokepoint is built AFTER every reader has run, so the list it is handed is complete.
   // Non-empty -> the act does not execute whatever the line (chokepoint/types.ts holdForReaderThrows).
   const chokepoint = new Chokepoint({
@@ -3309,6 +4609,7 @@ export function wire(options: WireOptions): GuardWiring {
 
   const census: WireCensus = {
     readers,
+    ...(readerBlindnessLine === undefined ? {} : { readerBlindness: readerBlindnessLine }),
     log: logDescription ?? "NOT WIRED — no log path was supplied",
     readableLoadStates: states === undefined ? null : states,
     probeDoor: options.probeProvenance ?? null,
@@ -3382,14 +4683,50 @@ export function wire(options: WireOptions): GuardWiring {
     stakesLine:
       options.line === undefined
         ? "NOT INJECTED — there is no built-in ladder. Every blind action is HELD."
-        : `[${options.line.classes.join(" < ")}] holdAtOrAbove=${options.line.holdAtOrAbove}`,
+        : renderCensusStakesLine(options.line, sensorVerdicts.map((v) => v.sensorId)),
     stakesClass:
       options.stakesClass === undefined
         ? "NOT SUPPLIED — the caller named no impact class for this action"
         : options.stakesClass,
   };
 
-  return { chokepoint, sensorVerdicts, census, notifier, logFile, gate1Log, gate2Log, gate2ReadsBook, readerMargins, sigF3, readerThrows };
+  // DECISION FORMAT 2 · one entry per two-part reader, in TWO_PART_READERS order. A reader with no committed reading
+  // is NOT_WIRED when its census row says it was not wired, and NOT_READ when it was wired and returned no result.
+  const twoPartReadings: TwoPartReading[] = TWO_PART_READERS.map((reader) => {
+    const read = twoPart.get(reader);
+    if (read !== undefined) return read;
+    const entry = readers.find((r) => r.reader === reader);
+    return entry === undefined || !entry.wired
+      ? { reader, state: "NOT_WIRED", reason: TWO_PART_NOT_WIRED }
+      : { reader, state: "NOT_READ", reason: TWO_PART_STEP_DID_NOT_RETURN };
+  });
+
+  const raiseNotice = (notice: ReaderNotice): ReaderNoticeRaise => raiseReaderNotice(built, DECISION_JOURNAL_NOTICE_SOURCE, notice);
+  return { chokepoint, sensorVerdicts, census, notifier, logFile, gate1Log, gate1Recorder, gate2Log, gate2ReadsBook, readerMargins, sigF3, readerThrows, twoPartReadings, harmGrants, kappaCode, raiseNotice };
+}
+
+/**
+ * The census's stakes line: the ladder, the bound, every per-reader declaration
+ * of what may pass while that reader cannot read, the rule for a reader with
+ * nothing declared, a declared list's gap, and the words of an unusable line. On an unusable line no passing rule is
+ * stated: every blind act is held. With `wiredReaders` given, a grant that names a reader no wired reader carries (the
+ * ids are compared as written, case included) is flagged `NAMES NO WIRED READER`: it gives no reading, so it counts as
+ * blind for every act.
+ */
+export function renderCensusStakesLine(line: StakesLine, wiredReaders?: readonly string[]): string {
+  const problem = stakesLineProblem(line);
+  const classes = Array.isArray(line.classes) ? line.classes : [];
+  const declared = Object.entries(line.passWhileBlind ?? {});
+  const gapOf = (r: string): string => { const g = problem === null ? passWhileBlindGap(line, r) : []; return g.length === 0 ? "" : ` (${renderGap(line, g)})`; };
+  return (
+    `[${classes.join(" < ")}] holdAtOrAbove=${line.holdAtOrAbove}; passWhileBlind: ` +
+    (declared.length === 0
+      ? "nothing declared"
+      : declared.map(([r, l]) => `${r}=[${Array.isArray(l) ? l.join(", ") : String(l)}]${gapOf(r)}${wiredReaders !== undefined && !wiredReaders.includes(r) ? " NAMES NO WIRED READER (it gives no reading: it counts as blind)" : ""}`).join("; ")) +
+    (problem === null
+      ? `; a reader with nothing declared: only \`${classes[0] ?? ""}\` passes while it cannot read, as for a declared list with a gap; an empty list: none`
+      : `; UNUSABLE — ${problem}: every blind action is HELD`)
+  );
 }
 
 /**
@@ -3402,7 +4739,7 @@ export function renderCensus(census: WireCensus): string {
   out.push("[MICA-GUARD] WIRING CENSUS — what ran, and what did not");
   for (const entry of census.readers) {
     out.push(
-      `  ${entry.wired ? "WIRED    " : "NOT WIRED"} ${entry.reader.padEnd(12)} ` +
+      `  ${entry.station === true ? "STATION  " : entry.wired ? "WIRED    " : "NOT WIRED"} ${entry.reader.padEnd(12)} ` +
         `verdict=${entry.verdictKind ?? "—"}`
     );
     out.push(`      ${entry.source}`);
@@ -3422,6 +4759,7 @@ export function renderCensus(census: WireCensus): string {
   // it: the same integer means "this action" or "since the service started"
   // depending on this one word, and the line below would read identically either
   // way if it were left out.
+  if (census.readerBlindness !== undefined) out.push(`  readers gone blind: ${census.readerBlindness}`);
   out.push(`  notice owner    : ${census.noticeOwnership}`);
   out.push(`  notices         : ${census.notices}`);
   if (census.logReader !== null) {
@@ -3458,5 +4796,6 @@ export function renderCensus(census: WireCensus): string {
   }
   out.push("");
   out.push(`  ${UNWIRED_IS_NOT_BLIND}`);
+  out.push(`  ${EMPTY_STATION_NARROWS}`);
   return out.join("\n");
 }

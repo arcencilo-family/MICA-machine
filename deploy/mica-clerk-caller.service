@@ -174,6 +174,12 @@
 #   chain was carried in full.
 # ─────────────────────────────────────────────────────────────────────────────
 
+# ── T-K1 FLOOR (2026-11-25, board v2-78): --floor-stamp ─────────────────────
+#   A run with nothing new on a job sends ONE floor stamp to that job's channel (src/glue/mica-clerk-caller.ts,
+#   floorStamp): the kind, a word for the log, the job's cursor. It writes neither the stamps file nor the cursor.
+#   Without it a declared cadence would measure how busy the log was and read ALARM within minutes.
+# ─────────────────────────────────────────────────────────────────────────────
+
 [Unit]
 Description=MICA S109-B — carry new log records to the clerk (a one-shot arm, not a daemon)
 Documentation=file:///opt/mica-machine/src/glue/mica-clerk-caller.ts
@@ -201,7 +207,8 @@ ExecStart=/opt/mica-machine/node_modules/.bin/ts-node src/glue/mica-clerk-caller
   --second-log /var/lib/mica-bridge/subject-events.jsonl \
   --second-cursor /var/lib/mica/clerk-subject/cursor.json \
   --second-stamps-out /var/lib/mica/clerk-subject/stamps.jsonl \
-  --second-channel mica-subject-log
+  --second-channel mica-subject-log \
+  --floor-stamp
 
 # 0022, not report's 0027: the stamps file is pre-created 0644 (owned mica) so
 # clerk-clock-stamps-file.ts's custody door can admit it from a DIFFERENT,

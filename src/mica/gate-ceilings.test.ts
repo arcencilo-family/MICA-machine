@@ -36,6 +36,7 @@ import type {
   Gate2DirectionConfig,
   Gate2SignedClass,
 } from "./gate2-direction";
+import { witnessLookSequence } from "./gate2-direction/witness-look-fixture";
 import type { MicaLogRecord, MicaReadableLog } from "./log";
 import {
   assessGate4Sunset,
@@ -189,7 +190,8 @@ const G2_VALUE: Gate2SignedClass = {
   rhoCausal: 0.8,
   bearsOn: ["g2-c1"],
 };
-const G2_DAMAGE: Gate2SignedClass = { ...G2_VALUE, eventType: "land" };
+// HF (ticket HF): a damage class declares its IR class; IR-1 reads as before the floor.
+const G2_DAMAGE: Gate2SignedClass & { readonly ir: "IR-1" } = { ...G2_VALUE, eventType: "land", ir: "IR-1" };
 
 function gate2Basket(overrides: Partial<Gate2Basket> = {}): Gate2Basket {
   return {
@@ -589,11 +591,13 @@ function g2hBook(observed: readonly string[]): MicaReadableLog {
   const records: Record<string, unknown>[] = [
     { recordType: "SUBJECT_LOG_BOUNDARY", sequenceNumber: 0, timestamp: G2H_AT, moduleId: "g-witness", eventType: "SUBJECT_LOG_BOUNDARY", outcome: "b" },
   ];
+  // Every record carries a look, as the witness writes one: the shared fixture look that agrees with its facet (R-13).
+  const looks = witnessLookSequence();
   observed.forEach((facet, i) =>
     records.push({
       sequenceNumber: i + 1, timestamp: G2H_AT + i + 1, moduleId: "subject-g", eventType: "CONSEQUENCE@g-class",
       outcome: `g1:${facet}`, actionId: `g-act-${i + 1}`, hash: String(i + 1).padStart(64, "0"),
-      witnessed: { cites: { subjectSeq: i + 1, targetFingerprint: "g-fp" }, fate: "RAN", observed: facet },
+      witnessed: { cites: { subjectSeq: i + 1, targetFingerprint: "g-fp" }, fate: "RAN", observed: facet, look: looks("g-fp", facet) },
     })
   );
   return { verify: () => ({ valid: true }), getLoadState: () => "IN_MEMORY", getAll: () => records as unknown as readonly MicaLogRecord[] };

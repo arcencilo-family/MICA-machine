@@ -24,6 +24,9 @@
 //   G · THE CLASS-SET GUARD (ticket T1) — disjoint vocabularies, and dependence
 //       carried only by window-exclusive classes, read CANNOT_ASSESS (a phase
 //       change) at any class count; drift among shared classes still ALARMS.
+//   R · THE HIGHEST REACHABLE SCORE — no SILENT where no drift could have alarmed.
+//   S · THE SCORE — a share of H(WINDOW), not of the larger entropy; no alarm of
+//       the AMI rule is lost; the ceiling check stays on the AMI.
 //   X · CROSS-CHECK (route ii) — narrow-T's AMI is EXACTLY the shared ../stat/ami
 //       statistic over its own (window, class) table.
 //
@@ -662,6 +665,193 @@ check("narrow-T's AMI equals pairedStructure over its own (window, class) table,
     });
     assert.strictEqual(tAmi, direct.ami); // same statistic, same table, byte-for-byte
   });
+});
+
+// ══ R · THE HIGHEST REACHABLE SCORE — a SILENT needs a tolerance this record could have crossed ══
+
+console.log("\n══ R · the highest reachable score ══");
+
+/** The structure of a table given as counts per class in EARLY and in LATE. */
+function tableStructure(early: readonly number[], late: readonly number[]): ReturnType<typeof pairedStructure> {
+  const w: string[] = [];
+  const c: string[] = [];
+  early.forEach((n, j) => { for (let i = 0; i < n; i++) { w.push("EARLY"); c.push(`c${j}`); } });
+  late.forEach((n, j) => { for (let i = 0; i < n; i++) { w.push("LATE"); c.push(`c${j}`); } });
+  return pairedStructure(w, c);
+}
+/** Every way to place classes with these counts so that EARLY holds `early` records. */
+function* splits(counts: readonly number[], early: number, j = 0): Generator<number[]> {
+  if (j === counts.length) { if (early === 0) yield []; return; }
+  for (let e = 0; e <= Math.min(counts[j], early); e++) for (const rest of splits(counts, early - e, j + 1)) yield [e, ...rest];
+}
+const kind = (j: number): Spec => ({ moduleId: "subject", eventType: `KIND_${j}`, outcome: "o" });
+/** Both halves hold the same mix: `counts[j]` records of class j in each. */
+const steady = (counts: readonly number[]): Spec[] => [0, 1].flatMap(() => counts.flatMap((n, j) => Array.from({ length: n }, () => kind(j))));
+
+/** The score the tolerance is held against, worked out here from the statistic's own parts: the excess over chance, as a share of H(WINDOW). */
+const shareOfWindow = (x: ReturnType<typeof pairedStructure>): number => (x.mutualInformation - x.expectedMutualInformation) / (x.entropyLeft - x.expectedMutualInformation);
+const IN_MEMORY = (o: Partial<NarrowTConfig>): NarrowTConfig => ({ readableLoadStates: ["IN_MEMORY"], minimumEventsPerWindow: 12, ...o });
+const inMemory = (specs: readonly Spec[]): MicaFixtureLog => { const log = new MicaFixtureLog(); appendAll(log, specs); return log; };
+const DOMINANT = [97, 3];
+
+check("RCH-1 · NO DRIFT COULD ALARM: one kind in 97 of 100 records at tolerance 0.35 -> CANNOT_ASSESS (INELIGIBLE_SCOPE), never SILENT; the reason and the numbers are in the detail", () => {
+  withDurable(steady(DOMINANT), (log) => {
+    const r = assessNarrowT(log, cfgNoCeiling({ driftTolerance: 0.35 }));
+    assert.deepStrictEqual(blindClasses(r.verdict), ["INELIGIBLE_SCOPE"]);
+    const max = r.highestReachableScore as number;
+    assert.ok(max > 0 && max < 0.35, String(max));
+    const d = (r.verdict as CannotAssessVerdict).blindPaths[0].detail;
+    for (const part of ["NO DRIFT COULD HAVE ALARMED", max.toFixed(6), "driftTolerance=0.35", (r.driftScore as number).toFixed(6), "2 event class(es)"]) assert.ok(d.includes(part), `${part} not in: ${d}`);
+  });
+});
+check("RCH-2 · THE LINE IS THE SCORE ITSELF: just below the highest reachable score the same steady record reads SILENT, at it CANNOT_ASSESS; with a ceiling margin the same", () => {
+  withDurable(steady(DOMINANT), (log) => {
+    const max = assessNarrowT(log, cfgNoCeiling({ driftTolerance: 0.35 })).highestReachableScore as number;
+    for (const cfg of [cfgNoCeiling, cfgFull]) {
+      assert.strictEqual(assessNarrowT(log, cfg({ driftTolerance: max - 1e-6 })).verdict.kind, "SILENT");
+      assert.strictEqual(assessNarrowT(log, cfg({ driftTolerance: max })).verdict.kind, "CANNOT_ASSESS");
+    }
+  });
+});
+check("RCH-3 · IT IS THE TRUE MAXIMUM OF THE READER'S OWN SCORE: equal to the largest score over EVERY table with the record's counts and window sizes, by enumeration, for even, uneven and unsplittable counts", () => {
+  for (const counts of [[6, 6], [7, 5], [11, 1], [5, 5, 5], [9, 2, 2], [3, 3, 3, 3], [7, 3, 2, 1], [8, 8, 1], [4, 4, 4, 1, 1], [13, 2]]) {
+    const total = counts.reduce((a, b) => a + b, 0);
+    const early = Math.floor(total / 2);
+    let best = -Infinity;
+    let first: number[] | null = null;
+    for (const e of splits(counts, early)) {
+      first = first ?? e;
+      best = Math.max(best, shareOfWindow(tableStructure(e, counts.map((c, j) => c - e[j]))));
+    }
+    const specs: Spec[] = [...(first as number[]).flatMap((n, j) => Array.from({ length: n }, () => kind(j))), ...counts.flatMap((c, j) => Array.from({ length: c - (first as number[])[j] }, () => kind(j)))];
+    withDurable(specs, (log) => {
+      const r = assessNarrowT(log, cfgNoCeiling({ driftTolerance: 2, minimumEventsPerWindow: 1 }));
+      assert.ok(Math.abs((r.highestReachableScore as number) - best) < 1e-12, `${counts.join(",")}: ${String(r.highestReachableScore)} against ${best}`);
+    });
+  }
+});
+check("RCH-4 · MANY KINDS ARE NOT BLIND: twelve equal kinds can reach 1, so the steady record reads SILENT at 0.35 and the same record turned over reads ALARM", () => {
+  withDurable(steady(Array.from({ length: 12 }, () => 10)), (log) => {
+    const r = assessNarrowT(log, cfgNoCeiling({ driftTolerance: 0.35 }));
+    assert.strictEqual(r.verdict.kind, "SILENT");
+    assert.ok(Math.abs((r.highestReachableScore as number) - 1) < 1e-12);
+  });
+  const turned = [0, 1].flatMap((half) => Array.from({ length: 120 }, (_, i) => kind(6 * half + (i % 6))));
+  assert.strictEqual(assessNarrowT(inMemory(turned), IN_MEMORY({ driftTolerance: 0.35 })).verdict.kind, "ALARM");
+});
+
+/** 600 made records: 2..12 kinds, 24..83 records, and a late half that turns to new kinds by a share of its own. */
+function* madeRecords(): Generator<Spec[]> {
+  let s = 20261214;
+  const rnd = (): number => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+  for (let i = 0; i < 600; i++) {
+    const k = 2 + Math.floor(rnd() * 11);
+    const n = 24 + Math.floor(rnd() * 60);
+    const turn = rnd();
+    // every other record turns among its KNOWN kinds: a shared vocabulary, its weight moved
+    yield Array.from({ length: n }, (_, j) => {
+      const late = j >= n / 2 && rnd() < turn;
+      return i % 2 === 0 ? kind(Math.floor(rnd() * k) + (late ? k : 0)) : kind(Math.min(k - 1, Math.floor(rnd() * rnd() * k)) * (late ? -1 : 1) + (late ? k - 1 : 0));
+    });
+  }
+}
+check("RCH-5 · ALARM EXACTLY WHERE THE SCORE IS ABOVE THE TOLERANCE, AND NO SILENT IS LEFT UNREACHABLE: over 600 made records, at three tolerances and without a margin; below it SILENT exactly where the highest reachable score is above it", () => {
+  const seen: Record<string, number> = {};
+  for (const specs of [...madeRecords(), ...[1, 2, 3].map((n) => steady([40 - n, n]))]) {
+    const log = inMemory(specs);
+    const max = assessNarrowT(log, IN_MEMORY({ driftTolerance: 2 })).highestReachableScore as number; // no score passes 2, so the reader always gets as far as the number
+    for (const driftTolerance of [0.1, 0.35, 0.6]) {
+      const r = assessNarrowT(log, IN_MEMORY({ driftTolerance }));
+      const score = r.driftScore as number;
+      assert.ok(score <= max + 1e-12, `score ${score} above the highest reachable ${max}`);
+      assert.strictEqual(r.verdict.kind, score > driftTolerance ? "ALARM" : max > driftTolerance ? "SILENT" : "CANNOT_ASSESS");
+      seen[r.verdict.kind] = (seen[r.verdict.kind] ?? 0) + 1;
+    }
+  }
+  assert.ok(seen.ALARM > 100 && seen.SILENT > 100 && seen.CANNOT_ASSESS > 0, JSON.stringify(seen));
+});
+
+// ══ S · THE SCORE — the window's share, so that the number of kinds does not decide what alarms ══
+
+console.log("\n══ S · the drift score is a share of H(WINDOW) ══");
+
+/** `k` equal kinds in EARLY; in LATE a share of every kind's records goes to as many NEW kinds. */
+const partial = (k: number, share: number): Spec[] => {
+  const each = 10;
+  const moved = Math.round(each * share);
+  return [...Array.from({ length: k }, (_, j) => Array.from({ length: each }, () => kind(j))).flat(), ...Array.from({ length: k }, (_, j) => Array.from({ length: each }, (_x, i) => kind(i < moved ? k + j : j))).flat()];
+};
+check("SCR-1 · THE SCORE is (MI - E[MI]) / (H(W) - E[MI]) over the reader's own table; with no more entropy in the kinds than in the windows it is the AMI itself", () => {
+  const many = assessNarrowT(inMemory(partial(12, 0.7)), IN_MEMORY({ driftTolerance: 0.35 }));
+  assert.ok(Math.abs((many.driftScore as number) - shareOfWindow(many.structure as ReturnType<typeof pairedStructure>)) < 1e-12);
+  assert.ok((many.driftScore as number) > 1.5 * (many.structure?.ami as number));
+  const two = assessNarrowT(inMemory(steady([40, 3])), IN_MEMORY({ driftTolerance: 0.35 }));
+  assert.strictEqual(two.driftScore, two.structure?.ami);
+});
+check("SCR-2 · THE NUMBER OF KINDS DOES NOT DECIDE: at 0.35, from 4 to 60 kinds, 80% of the late half gone to new kinds reads ALARM, 40% reads SILENT", () => {
+  for (const k of [4, 8, 12, 23, 60]) {
+    assert.strictEqual(assessNarrowT(inMemory(partial(k, 0.8)), IN_MEMORY({ driftTolerance: 0.35 })).verdict.kind, "ALARM", `${k} kinds, 80%`);
+    assert.strictEqual(assessNarrowT(inMemory(partial(k, 0.4)), IN_MEMORY({ driftTolerance: 0.35 })).verdict.kind, "SILENT", `${k} kinds, 40%`);
+  }
+});
+check("SCR-3 · NO ALARM IS LOST: over the 600 made records, at five tolerances (one below 0), with and without a margin, every record the AMI itself would alarm on still reads ALARM", () => {
+  const classes = (specs: readonly Spec[]): Set<string> => new Set(specs.map((x) => x.eventType));
+  /** The rule as it stood with the AMI as the score (commit f9ae4f3), written out here. */
+  const alarmedOnAmi = (specs: readonly Spec[], tolerance: number, margin: number | undefined): boolean => {
+    const mid = Math.floor(specs.length / 2);
+    const read = (of: readonly Spec[], at: (i: number) => boolean): ReturnType<typeof pairedStructure> => pairedStructure(of.map((_, i) => (at(i) ? "EARLY" : "LATE")), of.map((x) => x.eventType));
+    const all = read(specs, (i) => i < mid);
+    if (all.distinctRight < 2 || !all.hasRepeatedRight || all.ami === null || !(all.ami > tolerance)) return false;
+    if (margin === undefined) return true;
+    if (all.ami >= 1 - margin) return false;
+    const early = classes(specs.slice(0, mid));
+    const late = classes(specs.slice(mid));
+    const shared = [...early].filter((x) => late.has(x));
+    if (shared.length === 0) return false;
+    if (shared.length === early.size && shared.length === late.size) return true;
+    const kept = specs.map((x, i) => ({ x, early: i < mid })).filter((y) => shared.includes(y.x.eventType));
+    const sub = read(kept.map((y) => y.x), (i) => kept[i].early);
+    return sub.distinctRight >= 2 && sub.ami !== null && sub.ami > tolerance;
+  };
+  let before = 0;
+  let now = 0;
+  let withMargin = 0;
+  for (const specs of madeRecords()) {
+    for (const driftCeilingMargin of [undefined, 0.02]) {
+      for (const driftTolerance of [-0.05, 0.1, 0.2, 0.35, 0.6]) {
+        const kindNow = assessNarrowT(inMemory(specs), IN_MEMORY({ driftTolerance, driftCeilingMargin })).verdict.kind;
+        if (kindNow === "ALARM") now++;
+        if (!alarmedOnAmi(specs, driftTolerance, driftCeilingMargin)) continue;
+        before++;
+        if (driftCeilingMargin !== undefined) withMargin++;
+        assert.strictEqual(kindNow, "ALARM", `tolerance ${driftTolerance}, margin ${String(driftCeilingMargin)}`);
+      }
+    }
+  }
+  assert.ok(before > 500 && withMargin > 100 && now > before, `${before} before (${withMargin} with a margin), ${now} now`);
+});
+check("SCR-4 · THE CEILING STAYS ON THE AMI: a near-total turnover inside one vocabulary, window share above 0.98 and AMI near one half, reads ALARM with the margin injected, not CANNOT_ASSESS", () => {
+  const half = (big: readonly number[], small: readonly number[]): Spec[] => [...big.flatMap((j) => Array.from({ length: 1000 }, () => kind(j))), ...small.map(kind)];
+  const r = assessNarrowT(inMemory([...half([0, 1], [2, 3]), ...half([2, 3], [0, 1])]), IN_MEMORY({ driftTolerance: 0.35, driftCeilingMargin: 0.02 }));
+  assert.ok((r.driftScore as number) > 0.98 && (r.structure?.ami as number) < 0.6, `${String(r.driftScore)} / ${String(r.structure?.ami)}`);
+  assert.strictEqual(r.verdict.kind, "ALARM");
+});
+check("SCR-5 · THE CLASS-SET GUARD HOLDS THE SHARED KINDS TO THE SAME SCORE: ten shared kinds that swap their weight beside one new kind read ALARM, though the AMI among the shared kinds is below the tolerance", () => {
+  const half = (heavy: number): Spec[] => Array.from({ length: 10 }, (_, j) => Array.from({ length: j % 2 === heavy ? 11 : 1 }, () => kind(j))).flat();
+  const specs = [...half(0), ...half(1), kind(99)].sort((a, b) => (a.eventType === "KIND_99" ? 1 : 0) - (b.eventType === "KIND_99" ? 1 : 0));
+  const shared = tableStructure(Array.from({ length: 10 }, (_, j) => (j % 2 === 0 ? 11 : 1)), Array.from({ length: 10 }, (_, j) => (j % 2 === 1 ? 11 : 1)));
+  assert.ok((shared.ami as number) < 0.35 && shareOfWindow(shared) > 0.35, `${String(shared.ami)} / ${shareOfWindow(shared)}`);
+  assert.strictEqual(assessNarrowT(inMemory(specs), IN_MEMORY({ driftTolerance: 0.35, driftCeilingMargin: 0.02 })).verdict.kind, "ALARM");
+});
+
+check("SCR-6 · A PHASE CHANGE OVER MANY KINDS is named as one: kinds of one window only carry a score above the tolerance while the AMI is below it and the shared kinds hold -> CANNOT_ASSESS with the margin injected, ALARM without", () => {
+  const half = (own: number): Spec[] => [...Array.from({ length: 10 }, (_, j) => [kind(j), kind(j)]).flat(), ...Array.from({ length: 50 }, (_, i) => kind(own + (i % 10)))];
+  const log = inMemory([...half(100), ...half(200)]);
+  const r = assessNarrowT(log, IN_MEMORY({ driftTolerance: 0.35, driftCeilingMargin: 0.02 }));
+  assert.ok((r.structure?.ami as number) < 0.35);
+  assert.deepStrictEqual(blindClasses(r.verdict), ["INELIGIBLE_SCOPE"]);
+  assert.ok((r.verdict as CannotAssessVerdict).blindPaths[0].detail.includes("A PHASE CHANGE, deliberately NOT an alarm"));
+  assert.strictEqual(assessNarrowT(log, IN_MEMORY({ driftTolerance: 0.35 })).verdict.kind, "ALARM");
 });
 
 // ── X3 arms · verdict-touching branches no fixture reached (X3 coverage table) ──

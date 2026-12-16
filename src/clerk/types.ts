@@ -156,7 +156,7 @@ export interface ClerkTime {
 
 // ── Records ───────────────────────────────────────────────────────────────────
 
-export type RecordKind = "BOOT" | "CADENCE" | "SUBMISSION" | "GAP" | "REFUSAL";
+export type RecordKind = "BOOT" | "CADENCE" | "SUBMISSION" | "GAP" | "REFUSAL" | "GAP_ACK";
 
 // ── Submitter authentication (v2) ─────────────────────────────────────────────
 
@@ -344,7 +344,19 @@ export type RefusalReason =
   | "NONCE_EXPIRED"
   | "SUBMITTER_SIGNATURE_INVALID"
   | "PAYLOAD_UNCOMMITTABLE"
-  | "PAYLOAD_TOO_LARGE";
+  | "PAYLOAD_TOO_LARGE"
+  // ── T-CK1 (F-1; v2-84): the two authority ops, `declare_cadence` and `acknowledge_gap` ──
+  /** No authority roster is in force (absent, or refused at load), so no authority op can be authenticated. */
+  | "NO_AUTHORITY_ROSTER"
+  | "AUTHORITY_NOT_IN_ROSTER"
+  /** The id is on the authority roster, but the roster does not give it this op. */
+  | "AUTHORITY_OP_NOT_GIVEN"
+  | "MISSING_AUTHORITY_SIGNATURE"
+  | "AUTHORITY_SIGNATURE_INVALID"
+  /** `acknowledge_gap` named two points that are not consecutive reference points on that channel. */
+  | "GAP_EPISODE_NOT_FOUND"
+  /** `acknowledge_gap` named an episode no arrival has ended yet: a silence still going is never acknowledged. */
+  | "GAP_EPISODE_OPEN";
 
 export const REFUSAL_NOT_A_FINDING =
   "REFUSAL, NOT A FINDING. The clerk declined to commit to a submission and " +
@@ -359,8 +371,35 @@ export interface CadenceRecord extends RecordFrame {
   channel: string;
   period_ms: number;
   grace_ms: number;
-  /** Declared by the deployer. A string the clerk records and does not verify. */
+  /**
+   * T-CK1: the authority id the clerk verified (`declare_cadence` over the socket is signed). On a record written
+   * before T-CK1, or by an in-process call, a string the clerk did not verify; `declarer_auth` says which.
+   */
   declared_by: string;
+  /** T-CK1. Absent on records written before it. */
+  declarer_auth?: AuthorityAuth;
+}
+
+/** T-CK1. How an authority op's author was established. */
+export type AuthorityAuth =
+  | { state: "AUTHENTICATED"; key_fp: string; nonce: string }
+  /** An in-process call (LOCAL_CALL): the clerk's own process, no socket. Not verified, and named as such. */
+  | { state: "LOCAL_CALL_UNSIGNED" };
+
+/**
+ * T-CK1 (v2-84). One gap episode acknowledged by the arbiter or the doctor: the episode between two consecutive
+ * reference points on a channel. From then on it no longer holds, and it stays in the reading, counted and named.
+ * Who and basis are recorded beside it, off the clerk; this record carries the verified authority id only.
+ */
+export interface GapAckRecord extends RecordFrame {
+  kind: "GAP_ACK";
+  /** ALWAYS false: an acknowledgment is an act, not a finding. */
+  is_finding: false;
+  channel: string;
+  from_seq: number;
+  to_seq: number;
+  acknowledged_by: string;
+  acknowledger_auth: AuthorityAuth;
 }
 
 export interface SubmissionReceipt extends RecordFrame {
@@ -430,7 +469,8 @@ export type ClerkRecord =
   | CadenceRecord
   | SubmissionReceipt
   | GapMarker
-  | RefusalRecord;
+  | RefusalRecord
+  | GapAckRecord;
 
 /**
  * The auth state of a submission AS READ, which is not the same as what was

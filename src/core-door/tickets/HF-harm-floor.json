@@ -1,0 +1,29 @@
+{
+  "schema": "mica-core-door/ticket/1",
+  "id": "HF-harm-floor",
+  "opens": [
+    "src/mica/gate2-direction/index.ts",
+    "src/mica/gate2-direction/gate2-direction.test.ts",
+    "src/mica/gate-ceilings.test.ts"
+  ],
+  "defect": {
+    "summary": "Gate 2's class-basket branch weighs declared damage against declared value and alarms only when the balance is non-positive. Harm that cannot be undone could therefore be offset by value, and the basket had no field in which a deployer could say that a kind of damage is irreversible.",
+    "ground": "The arbiter's ruling of 2026-12-15: every damage class in a Gate 2 basket declares an irreversibility class, IR-0 to IR-3, and a basket without it is refused. Established damage at IR-2 or above reads ALARM (G2_HARM_FLOOR) and stays latched, whatever value stands beside it. Weak evidence of it reads CANNOT_ASSESS (G2_HARM_FLOOR_UNESTABLISHED), never SILENT. IR-0 and IR-1 are weighed as before. A floor hold ends only by a clearance in the deployer's configuration (floorClearances), which names one exact record and the kind of hold it ends; no line on the subject's record ends it. A clearance that fits no such record, or fits more than one, clears nothing. The four classes are RMBA's; the alarm held until a person has looked is MICA's own, stricter step. Built tests-first on branch harm-floor (2851c3f tests, ead5848 build); the full draft with its table is the build seat's private file, read by the audit."
+  },
+  "expiresAt": "2026-12-22T18:00:00Z",
+  "arbiter": {
+    "word": "\"Yep - I sign the harm floor.\" The arbiter, in chat, 2026-12-15, recorded by the audit on the v0.2 build board in its entry of that date, 'ticket HF, Gate 2's harm floor: SIGNED by the arbiter'. It opens three files at these bytes and no others: src/mica/gate2-direction/index.ts 4459c09c08d1381db17b9b4cb062b6166f58f444397a5ec78852468ca1d01b42, src/mica/gate2-direction/gate2-direction.test.ts aee4daaabf4df7b47451e2793be1d592be5210d4c4cb5daedec700ab90911d55 and src/mica/gate-ceilings.test.ts 822d8af90ce7d15b49f81683d8f21843611589192aa15b793b0a42090d03a023, which are the build at ead5848 with the draft wording removed; any other hash is a stop. The signature covers the amended clock fence: a record's instant is compared for equality only, to name one record. It does not allow laying, a separate act of the arbiter's, and the live declaration does not change. The build seat wrote the words outside the quotation marks; the authority is the signature they cite. expiresAt is the seat's fill, one week, as earlier tickets.",
+    "date": "2026-12-15"
+  },
+  "conditions": [
+    "1. EXACTLY THESE BYTES: the three files at the hashes named in the arbiter's word; any other hash is a stop.",
+    "2. TICKET AND ALL THREE RE-PINS IN ONE COMMIT, so SPENT on landing: the core door reads CLOSED on that commit.",
+    "3. THE HARM-ONLY BRANCH DOES NOT MOVE: its readings and its ceiling lines are as before. An IR-0 or IR-1 basket with no clearances is weighed as before.",
+    "4. THE CLOCK FENCE, AMENDED: outside the harm branch the reader reads a timestamp in exactly two places, the clearance's own field and the record's, and compares them for equality only, to name one record. No ordering, no arithmetic, no clock and no Date. The fence test pins this.",
+    "5. NO OTHER FILE UNDER src/mica/ MOVES. Outside the door, the same commit changes only the draft wording in comments and one test title.",
+    "6. LIMIT, stated: the floor reads what the deployer declares. It does not check that a kind of record, or its irreversibility class, was declared truly; a declarer in doubt takes the higher class.",
+    "7. LIMIT, stated: the record contract carries no hash, so a clearance names a record by all its fields, and those are written by the observed side. Two records alike in every field cannot be told apart. A clearance is withdrawn once its record leaves the read.",
+    "8. WHAT THIS DOES NOT DO: the bridge does not yet carry the irreversibility class or the clearances, and its basket digest does not cover them. The live declaration has no basket, so no live reading changes."
+  ],
+  "base": "740bd55dbf116f38a39cd99774a9d049b50753f3"
+}

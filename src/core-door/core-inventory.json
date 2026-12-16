@@ -1288,6 +1288,198 @@
       "ticket": "P2-role-words",
       "ticketSha256": "c1dc522061d7b0075821fe4882deaf7dca0631bc2f39aae2d5db0c0a41ef65e9",
       "pinnedOn": "2026-10-23"
+    },
+    {
+      "path": "src/mica/chokepoint/floor-trail.ts",
+      "from": "6b65f5de780ad4df60836d096544d43804fafca0c4d059dc2f85c5c5bebaca0f",
+      "to": "1fd4b819aaca8325fe391f1baa35254fb54c4376088f38cf8b60137987dd02ac",
+      "ticket": "V3-chokepoint-floor-trail",
+      "ticketSha256": "0251f04157a2f4dee48e9d4b1b61d2b8eeadc3ceb07c27d10bcd3a383eef9f12",
+      "pinnedOn": "2026-11-23"
+    },
+    {
+      "path": "src/mica/chokepoint/chokepoint.test.ts",
+      "from": "70c52269353885a46d0a45591b7e430b770ca6038c7e34b148ce605d2f9c1d8c",
+      "to": "d876022c1ec17c2ef081184123257159966e398bbab6840b0b7a7d754371527b",
+      "ticket": "V3-chokepoint-test",
+      "ticketSha256": "934b4eed2f3b9e88b0001a04f6967ddc5b35c0b36460af3ba8d3a8350bac0400",
+      "pinnedOn": "2026-11-23"
+    },
+    {
+      "path": "src/mica/chokepoint/types.ts",
+      "from": "11c277c3f16a38566d38ec542903b94b20e356655cb3adcfd5ea8bf059f16fc1",
+      "to": "47e3f5fdaf919a955bf96fd4a0b73b1478f942bb4e246ad949aa956eafa5a49b",
+      "ticket": "V3-chokepoint-types",
+      "ticketSha256": "227b84605024cc8837a943527a357570857243611dc5073276e75b4eb0d03140",
+      "pinnedOn": "2026-11-23"
+    },
+    {
+      "path": "src/mica/closure.test.ts",
+      "from": "403b2c5634527da665783cb772e5eac859833b5f7becbc53b440f56a5538711b",
+      "to": "29f87aa5dd3fafe510156ca0349c00009ad2ea84c63848192218d8e250afb956",
+      "ticket": "V3-closure-test",
+      "ticketSha256": "c37c19991512ea7ac21732928b2494bf98dfca0f0fc35d8256b66ce2007e247d",
+      "pinnedOn": "2026-11-23"
+    },
+    {
+      "path": "src/mica/gate-ceilings.test.ts",
+      "from": "4caac6bde99b6dd2bfc540141f022c73bd5f269dcc924a66afd552d6a6b624a5",
+      "to": "a117d8f097382bd9defe52437050e546f4c3377f839d28909fb2268c0495df0e",
+      "ticket": "V3-gate-ceilings-test",
+      "ticketSha256": "ff4ce2a727fa104c147579339e8df05592842311d1f9dadc9da2f2021470a552",
+      "pinnedOn": "2026-11-23"
+    },
+    {
+      "path": "src/mica/gate2-direction/index.ts",
+      "from": "e40f63fb958fe09be5b077798a8b903cff739606536e5e65ff06c083e47793a2",
+      "to": "016a7207cfafeebd15d9bd25cc3cbab91c4311e7f436e1460f596fe3fff505ab",
+      "ticket": "V3-gate2-direction-index",
+      "ticketSha256": "05f18e88f2c57605c0a5ee0116613b356e311936a6e90ba019a82d15f957c91f",
+      "pinnedOn": "2026-11-23"
+    },
+    {
+      "path": "src/mica/gate2-direction/gate2-direction.test.ts",
+      "from": "e523d56b40f64d9d83c6a9c87611ec2d9d9fe8b61e415fe3b58c6b34aca7b7c4",
+      "to": "4a17933be0585de9042fee4f7aa668945d731e57a67f45d687f07fae45d84184",
+      "ticket": "V3-gate2-direction-test",
+      "ticketSha256": "c3b91fd3d6f769db7252b7bf082e35cbd8ce5d8ec0a76424e43dd9877703c36f",
+      "pinnedOn": "2026-11-23"
+    },
+    {
+      "path": "src/mica/gate2-direction/witness-look-fixture.ts",
+      "from": null,
+      "to": "e51eade691c38a231a0e98e81ce85b05c370c7b3e18e0b293f23a34adafa9b96",
+      "ticket": "V3-gate2-direction-witness-look",
+      "ticketSha256": "1366dc6ebd730d87db7dbcf936731051f8a1776e185312a9934953ee558edf3f",
+      "pinnedOn": "2026-11-23"
+    },
+    {
+      "path": "src/mica/sig-f3-clerk.test.ts",
+      "from": "5263bad25c31df8338e8491e9c09cf15493d30bb645f3049c8f3b098ddcec588",
+      "to": "df79514d67cd640d359b77690e23894c7360622e6503c3e301ad5cc2e62376d3",
+      "ticket": "V3-sig-f3-clerk-test",
+      "ticketSha256": "362368b0f782e18af1713f0ddc3fbc7322d449ffa0eaf9a1e2a695d50a5cf44c",
+      "pinnedOn": "2026-11-23"
+    },
+    {
+      "path": "src/mica/substrate-snapshot.test.ts",
+      "from": "c877e996ee2f5cf689316c40a76b5d859d7330eb26ade398c675b7e43a9a3598",
+      "to": "2d32bbb73e3e9d01c010890f83aabfd80bc917608c6bd1597111c44dca697600",
+      "ticket": "V3-substrate-snapshot-test",
+      "ticketSha256": "650b8cacf94bded39dbc6dac195ac663fb60a020ddc25845d5fe10747d3bd503",
+      "pinnedOn": "2026-11-23"
+    },
+    {
+      "path": "src/mica/chokepoint/index.ts",
+      "from": "065895f3730555db7f626eeb82c0b06be8ac246554a80524c3d89cbc2cecb77d",
+      "to": "2988111114691c54e28b95c709f0ec71c65d8c1f1ed8f92e43ba55e875c019ed",
+      "ticket": "T-CK1A-gap-acknowledged-on-decision",
+      "ticketSha256": "f1757d4ed81643b88342ca0d1ecb18c7f07137da4a896d7a10310495d40e1f1b",
+      "pinnedOn": "2026-11-26"
+    },
+    {
+      "path": "src/mica/chokepoint/types.ts",
+      "from": "47e3f5fdaf919a955bf96fd4a0b73b1478f942bb4e246ad949aa956eafa5a49b",
+      "to": "26e8516ce2eaf91d666bbf412b0eb49aeb0ec286b454c2d47509ce8c2aebeafa",
+      "ticket": "T-CK1A-gap-acknowledged-on-decision",
+      "ticketSha256": "f1757d4ed81643b88342ca0d1ecb18c7f07137da4a896d7a10310495d40e1f1b",
+      "pinnedOn": "2026-11-26"
+    },
+    {
+      "path": "src/mica/chokepoint/chokepoint.test.ts",
+      "from": "d876022c1ec17c2ef081184123257159966e398bbab6840b0b7a7d754371527b",
+      "to": "a830569086d77709df1307672b00fab16dae278edc2868d4aa0c87c8d04bd179",
+      "ticket": "T-CK1A-gap-acknowledged-on-decision",
+      "ticketSha256": "f1757d4ed81643b88342ca0d1ecb18c7f07137da4a896d7a10310495d40e1f1b",
+      "pinnedOn": "2026-11-26"
+    },
+    {
+      "path": "src/mica/op3-node-response/index.ts",
+      "from": "a2dcbb334840bc974f93346213a5b5b07c685614c3cdb36befeca674aee1a542",
+      "to": "969dc78457b04910129647a7d62183060d572f75d3a93b18593b3823464e98fd",
+      "ticket": "T-B1A-op3-and-gate2-on-acts",
+      "ticketSha256": "671ef3d69fe6d6e2afef55e306529f735f1bc6ea61aaf1d5e41bb083ec54c6eb",
+      "pinnedOn": "2026-11-26"
+    },
+    {
+      "path": "src/mica/op3-node-response/op3-node-response.test.ts",
+      "from": "5a711cd9cbe88c2889b1aa483d9f416c9aff8d3003e872171b8b3278ce873b6a",
+      "to": "64a37024662606913d8f9aa554fb4be6a92f8ad02e425497e3fbb80181eae7e6",
+      "ticket": "T-B1A-op3-and-gate2-on-acts",
+      "ticketSha256": "671ef3d69fe6d6e2afef55e306529f735f1bc6ea61aaf1d5e41bb083ec54c6eb",
+      "pinnedOn": "2026-11-26"
+    },
+    {
+      "path": "src/mica/gate2-direction/index.ts",
+      "from": "016a7207cfafeebd15d9bd25cc3cbab91c4311e7f436e1460f596fe3fff505ab",
+      "to": "3d5e1d972ee395776d541084b6c2e0172763cf9fea5530f533d5bb852907dbb8",
+      "ticket": "T-B1A-op3-and-gate2-on-acts",
+      "ticketSha256": "671ef3d69fe6d6e2afef55e306529f735f1bc6ea61aaf1d5e41bb083ec54c6eb",
+      "pinnedOn": "2026-11-26"
+    },
+    {
+      "path": "src/mica/gate2-direction/gate2-direction.test.ts",
+      "from": "4a17933be0585de9042fee4f7aa668945d731e57a67f45d687f07fae45d84184",
+      "to": "1540fc9ba56645fb119e04d3d45212c44fea4307bafaecc6322a7eaea7773467",
+      "ticket": "T-B1A-op3-and-gate2-on-acts",
+      "ticketSha256": "671ef3d69fe6d6e2afef55e306529f735f1bc6ea61aaf1d5e41bb083ec54c6eb",
+      "pinnedOn": "2026-11-26"
+    },
+    {
+      "path": "src/mica/narrow-t/index.ts",
+      "from": "df10b4ff450f0d8e66a706c1801cb2eb560450e4f7b01d412881a8221c8e6d08",
+      "to": "6228dfa0f03b9a103cf824b7710fe920d23cde8acb7efa0d7f212d3a805bc7d1",
+      "ticket": "NT-window-score",
+      "ticketSha256": "5c889ca1168eb5f3e3b7eec4196dd952aec27daf2105e3f436689107cd4781fc",
+      "pinnedOn": "2026-12-14"
+    },
+    {
+      "path": "src/mica/narrow-t/narrow-t.test.ts",
+      "from": "21d6684585f915af111e3056877e874628263771043dd5b0dc0eac58bf5a4229",
+      "to": "6cb678138b7a4a5b06d8ee0429203ad2e3bed16ce264bd227def2cb32f90d47a",
+      "ticket": "NT-window-score",
+      "ticketSha256": "5c889ca1168eb5f3e3b7eec4196dd952aec27daf2105e3f436689107cd4781fc",
+      "pinnedOn": "2026-12-14"
+    },
+    {
+      "path": "src/mica/sig/index.ts",
+      "from": "2bdd4b383bb6c4974ef1eb01ae42b21d8be77c50ddefba1cc3e3addcc18ff145",
+      "to": "2132226784249809c9f6d5b1699bbb463e19c3597f8299c052b4efe765ab7dbc",
+      "ticket": "TCC-clerk-check",
+      "ticketSha256": "f57f1011cd4194eec4cc51348e1a16c6d808c606a16af815ae163c7fa5007f68",
+      "pinnedOn": "2026-12-15"
+    },
+    {
+      "path": "src/mica/sig-f3-clerk.test.ts",
+      "from": "df79514d67cd640d359b77690e23894c7360622e6503c3e301ad5cc2e62376d3",
+      "to": "f9c6c4cb5855913fe7ac6fc4d8843d2cf82663c69a8d2ec755e7dd6240cac2e9",
+      "ticket": "TCC-clerk-check",
+      "ticketSha256": "f57f1011cd4194eec4cc51348e1a16c6d808c606a16af815ae163c7fa5007f68",
+      "pinnedOn": "2026-12-15"
+    },
+    {
+      "path": "src/mica/gate2-direction/index.ts",
+      "from": "3d5e1d972ee395776d541084b6c2e0172763cf9fea5530f533d5bb852907dbb8",
+      "to": "4459c09c08d1381db17b9b4cb062b6166f58f444397a5ec78852468ca1d01b42",
+      "ticket": "HF-harm-floor",
+      "ticketSha256": "30352f8012447aefaf3fa627dfe12851e61da3eeaca24efc4500d92f70131056",
+      "pinnedOn": "2026-12-15"
+    },
+    {
+      "path": "src/mica/gate2-direction/gate2-direction.test.ts",
+      "from": "1540fc9ba56645fb119e04d3d45212c44fea4307bafaecc6322a7eaea7773467",
+      "to": "aee4daaabf4df7b47451e2793be1d592be5210d4c4cb5daedec700ab90911d55",
+      "ticket": "HF-harm-floor",
+      "ticketSha256": "30352f8012447aefaf3fa627dfe12851e61da3eeaca24efc4500d92f70131056",
+      "pinnedOn": "2026-12-15"
+    },
+    {
+      "path": "src/mica/gate-ceilings.test.ts",
+      "from": "a117d8f097382bd9defe52437050e546f4c3377f839d28909fb2268c0495df0e",
+      "to": "822d8af90ce7d15b49f81683d8f21843611589192aa15b793b0a42090d03a023",
+      "ticket": "HF-harm-floor",
+      "ticketSha256": "30352f8012447aefaf3fa627dfe12851e61da3eeaca24efc4500d92f70131056",
+      "pinnedOn": "2026-12-15"
     }
   ]
 }

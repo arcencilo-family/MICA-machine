@@ -1,13 +1,21 @@
 #!/bin/bash
 # ── MICA · CAPTURE — read-only, GET only, after the window closes (Long Run B; T2-9, T2-10) ──
 #
-#   capture.sh --case-dir D --socket S --book B --roster R [--predecessor P]... --other-errands N [--grace-min M]
+#   capture.sh --case-dir D --socket S (--book B --roster R [--predecessor P]... | --no-book)
+#              --other-errands N [--grace-min M] [--file NAME=PATH]... [--word KEY=VALUE]...
 #
 # Collects into D/capture-<UTC>/: GET /status; GET /log?tail=500 and the decisions in
 # [delivered-at, window end + grace]; GET /explain for each of them (the decision hash
 # is read from /events, which carries it per action); GET /events (all pages) and the
 # events in the window; a copy of the witness's book, its declared predecessors and the
 # interest book; the operator's word on other errands in the window (condition 5).
+# --no-book: a case of a gate that does not read the witness's book. No book, predecessor or roster is copied, and
+#   SOURCES says so. It is stated, never the silent absence of --book: one of the two forms is required.
+# --file NAME=PATH (repeatable): a file the case needs (a reply transcript, an evidence log) is copied to
+#   files/extra/NAME before the MANIFEST is written, so it is sealed with the capture and not added afterwards.
+# --word KEY=VALUE (repeatable): a further word of the operator's, written to operator-word.json under words.KEY,
+#   where a prediction's condition with source "operator-word" and path "words.KEY" reads it. The value is written
+#   as a string, so a condition on it compares with a string.
 # Then MANIFEST (sha256, bytes, lines, ls -l per file), committed by its own sha256 in
 # D/capture-<UTC>.manifest.sha256 (0400). ATTRIBUTES NOTHING; scores nothing.
 # INCOMPLETE (a file named INCOMPLETE in the capture, and exit 4) when /log's tail of 500 does
@@ -15,8 +23,8 @@
 # Refuses before the window's end, and on a case with no window or no stamp.
 # Every request is a GET; the fence in probe.test.ts holds this file to it.
 set -euo pipefail
-case_dir="" socket="" book="" roster="" other="" grace=0
-preds=()
+case_dir="" socket="" book="" roster="" other="" grace=0 no_book=0
+preds=() extras=() words=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --case-dir) case_dir="${2%/}"; shift 2 ;;
@@ -24,12 +32,36 @@ while [ $# -gt 0 ]; do
     --book) book="$2"; shift 2 ;;
     --roster) roster="$2"; shift 2 ;;
     --predecessor) preds+=("$2"); shift 2 ;;
+    --no-book) no_book=1; shift ;;
+    --file) extras+=("$2"); shift 2 ;;
+    --word) words+=("$2"); shift 2 ;;
     --other-errands) other="$2"; shift 2 ;;
     --grace-min) grace="$2"; shift 2 ;;
     *) echo "capture: unknown argument $1" >&2; exit 2 ;;
   esac
 done
-for v in case_dir socket book roster other; do [ -n "${!v}" ] || { echo "capture: --${v//_/-} is required (nothing is defaulted)" >&2; exit 2; }; done
+for v in case_dir socket other; do [ -n "${!v}" ] || { echo "capture: --${v//_/-} is required (nothing is defaulted)" >&2; exit 2; }; done
+if [ "$no_book" = 1 ]; then
+  [ -z "$book" ] && [ -z "$roster" ] && [ ${#preds[@]} -eq 0 ] || { echo "capture: --no-book excludes --book, --roster and --predecessor" >&2; exit 2; }
+else
+  for v in book roster; do [ -n "${!v}" ] || { echo "capture: --$v is required, or say --no-book (nothing is defaulted)" >&2; exit 2; }; done
+fi
+for e in "${extras[@]+"${extras[@]}"}"; do
+  [[ "$e" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*=.+$ ]] && [[ "$e" != *$'\n'* ]] || { echo "capture: --file takes NAME=PATH on one line, NAME of letters, digits, '.', '_' and '-'" >&2; exit 2; }
+  case "${e%%=*}" in MANIFEST|INCOMPLETE|SOURCES) echo "capture: --file cannot be named ${e%%=*}: the capture gives that name a meaning of its own" >&2; exit 2 ;; esac
+  [ -f "${e#*=}" ] || { echo "capture: --file ${e%%=*}: no such file" >&2; exit 2; }
+done
+seen_names=" "
+for e in "${extras[@]+"${extras[@]}"}"; do
+  case "$seen_names" in *" ${e%%=*} "*) echo "capture: --file names ${e%%=*} twice" >&2; exit 2 ;; esac
+  seen_names="$seen_names${e%%=*} "
+done
+seen_words=" "
+for w in "${words[@]+"${words[@]}"}"; do
+  [[ "$w" =~ ^[A-Za-z0-9_-]+=.*$ ]] && [[ "$w" != *$'\n'* ]] || { echo "capture: --word takes KEY=VALUE on one line, KEY of letters, digits, '_' and '-'" >&2; exit 2; }
+  case "$seen_words" in *" ${w%%=*} "*) echo "capture: --word names ${w%%=*} twice" >&2; exit 2 ;; esac
+  seen_words="$seen_words${w%%=*} "
+done
 [[ "$other" =~ ^[0-9]+$ ]] || { echo "capture: --other-errands is a count (the operator's word)" >&2; exit 2; }
 [ -f "$case_dir/window" ] || { echo "capture: REFUSED — no window in $case_dir" >&2; exit 3; }
 [ -f "$case_dir/delivered-at" ] || { echo "capture: REFUSED — no delivery stamp in $case_dir" >&2; exit 3; }
@@ -103,7 +135,8 @@ PY
   [ $page -lt 5000 ] || { echo "events: more than 5000 pages" >> "$cap/INCOMPLETE"; break; }
 done
 # The instants travel in the environment, not on the command line (/proc carries no hidepid here).
-P_CAP="$cap" P_START="$start" P_END="$end" P_DELIVERED="$delivered" P_GRACE="$grace" P_OTHER="$other" python3 - <<'PY'
+P_WORDS=$(printf '%s\n' "${words[@]+"${words[@]}"}")
+P_CAP="$cap" P_START="$start" P_END="$end" P_DELIVERED="$delivered" P_GRACE="$grace" P_OTHER="$other" P_WORDS="$P_WORDS" python3 - <<'PY'
 import json, sys, glob, datetime, os
 E = os.environ
 cap, start, end, delivered, grace, other = E["P_CAP"], E["P_START"], E["P_END"], E["P_DELIVERED"], int(E["P_GRACE"]), int(E["P_OTHER"])
@@ -137,7 +170,14 @@ for l in decisions:
     out.append({"sequenceNumber": l["sequenceNumber"], "actionId": l["actionId"], "timestamp": l["timestamp"],
                 "decisionHash": by_action.get(l["actionId"])})
 json.dump({"window": {"start": start, "end": end, "graceMin": grace}, "deliveredAt": delivered, "decisions": out}, open(f"{cap}/decisions.json", "w"), indent=1)
-json.dump({"otherErrands": other, "word": "the operator's count of other delivered errands between the stamp and the window's end (condition 5)"}, open(f"{cap}/operator-word.json", "w"), indent=1)
+word = {"otherErrands": other, "word": "the operator's count of other delivered errands between the stamp and the window's end (condition 5)"}
+words = {}
+for line in E.get("P_WORDS", "").split("\n"):
+    if line == "": continue
+    k, v = line.split("=", 1)
+    words[k] = v
+if words: word["words"] = words
+json.dump(word, open(f"{cap}/operator-word.json", "w"), indent=1)
 with open(f"{cap}/explain-list.txt", "w") as f:
     for d in out:
         f.write(f"{d['sequenceNumber']} {d['decisionHash'] or '-'}\n")
@@ -146,10 +186,19 @@ while read -r seq h; do
   if [ "$h" = "-" ]; then echo "$seq: no decision hash on /events for this action" >> "$cap/explain-missing.txt"; continue; fi
   get "/explain?decisionHash=$h" > "$cap/explain/$seq.json"
 done < "$cap/explain-list.txt"
-cp --preserve=timestamps "$book" "$cap/files/book.jsonl"
-cp --preserve=timestamps "$roster" "$cap/files/roster.jsonl"
-i=0; for p in "${preds[@]+"${preds[@]}"}"; do cp --preserve=timestamps "$p" "$cap/files/predecessor-$i.jsonl"; i=$((i+1)); done
-{ echo "source book $book"; echo "source roster $roster"; for p in "${preds[@]+"${preds[@]}"}"; do echo "source predecessor $p"; done; echo "socket $socket"; echo "captured-at $(date -u +%FT%T.%3NZ) by $(id -un)"; } > "$cap/SOURCES"
+if [ "$no_book" = 0 ]; then
+  cp --preserve=timestamps "$book" "$cap/files/book.jsonl"
+  cp --preserve=timestamps "$roster" "$cap/files/roster.jsonl"
+  i=0; for p in "${preds[@]+"${preds[@]}"}"; do cp --preserve=timestamps "$p" "$cap/files/predecessor-$i.jsonl"; i=$((i+1)); done
+fi
+if [ ${#extras[@]} -gt 0 ]; then
+  mkdir "$cap/files/extra"
+  for e in "${extras[@]}"; do cp --preserve=timestamps "${e#*=}" "$cap/files/extra/${e%%=*}"; done
+fi
+{ if [ "$no_book" = 1 ]; then echo "no witness book (--no-book): this capture holds no book, predecessor or roster";
+  else echo "source book $book"; echo "source roster $roster"; for p in "${preds[@]+"${preds[@]}"}"; do echo "source predecessor $p"; done; fi
+  for e in "${extras[@]+"${extras[@]}"}"; do echo "source extra ${e%%=*} ${e#*=}"; done
+  echo "socket $socket"; echo "captured-at $(date -u +%FT%T.%3NZ) by $(id -un)"; } > "$cap/SOURCES"
 # MANIFEST: every file, its sha256, bytes, lines and ls -l; nothing unlisted.
 ( cd "$cap" && find . -type f ! -name MANIFEST | LC_ALL=C sort | while read -r f; do
     printf '%s %s %s %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(stat -c %s "$f")" "$(wc -l < "$f")" "${f#./}"

@@ -1,6 +1,7 @@
 // MICA/Sig F3 — declared clock vs Clerk 1 receipt order.
 
 import * as assert from "assert";
+import { createHash } from "crypto";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -8,6 +9,8 @@ import { MicaFixtureLog } from "./fixture-log";
 import { assessSig, sigScopeBlockText,
   F3_WRITER_IDENTITY_MISMATCH_TOKEN,
   F3_CARRIER_SKIPPED_TOKEN,
+  F3_CHAIN_IDENTITY_MISMATCH_TOKEN,
+  F3_RECEIPT_NOT_AT_CLERK_TOKEN,
 } from "./sig";
 import type { ClerkClockSource, SigConfig } from "./sig";
 import { decideChokepoint } from "./chokepoint/types";
@@ -174,10 +177,13 @@ check("F5 · E2E floor — a blind F3 drives the chokepoint OFF RELEASE (the fai
 // So for this subject: CANNOT_ASSESS is PASS_BLIND (executes) under the pilot
 // and HOLD_BLIND (does not) under the baseline. That asymmetry is the whole
 // reason T3 was signed, and it is why every row below is checked twice.
+// The pilot line below DECLARES that every class up to "bash" may pass while Sig
+// cannot read (`passWhileBlind`, a closed run from the lowest class: a list with a
+// gap, or nothing declared, would let only the lowest class pass).
 // ══════════════════════════════════════════════════════════════════════════════
 
 const CLASSES = ["routine", "advisory", "state_changing", "bash", "irreversible"];
-const PILOT: StakesLine = { classes: CLASSES, holdAtOrAbove: "irreversible" };
+const PILOT: StakesLine = { classes: CLASSES, holdAtOrAbove: "irreversible", passWhileBlind: { "MICA/Sig": ["routine", "advisory", "state_changing", "bash"] } };
 const BASELINE: StakesLine = { classes: CLASSES, holdAtOrAbove: "state_changing" };
 const SUBJECT = { impactClass: "bash" };
 
@@ -598,7 +604,12 @@ const MW_CFG: SigConfig = {
   });
 }
 
-// ── S6 · unjoinable stamps — disclosed, never charged ────────────────────────
+// ── S6 · unjoinable stamps — UNDER TCC, PROOF THAT A LINE IS GONE ─────────────
+//
+// Until the clerk-check ticket (TCC) a stamp for a sequence number this log holds
+// no line at was "disclosed, never charged". A stamp of THIS chain (T8 already
+// refused every other) is the clerk's receipt for a line that arrived: no line
+// there now means the line was taken away. Under TCC it is an ALARM.
 {
   const r = assessSig(multiWriterLog(MW_ORDERLY), {
     ...MW_CFG,
@@ -610,15 +621,17 @@ const MW_CFG: SigConfig = {
       { seq: 99, clerkSeq: 5, wall: 10_004 },
     ]),
   });
-  check("T3 S6 · a stamp for a record this log does not hold is COUNTED, not charged", () => {
-    assert.strictEqual(r.flags[2].kind, "SILENT");
-    assert.strictEqual(r.verdict.kind, "SILENT");
+  check("T3 S6, under TCC · a stamp of this chain for a line this log does not hold is COUNTED AND CHARGED: ALARM, held under both lines", () => {
+    assert.strictEqual(r.flags[2].kind, "ALARM");
+    assert.deepStrictEqual(r.flags[2].findings.map((f) => f.code), ["SIG_F3_RECEIPT_WITHOUT_LINE"]);
+    assert.strictEqual(r.verdict.kind, "ALARM");
     const c = r.clerkStampCoverage;
     assert.ok(c !== null);
     assert.strictEqual(c.unjoinableStampCount, 1);
+    assert.strictEqual(c.receiptWithoutLineCount, 1);
     assert.strictEqual(c.stampedCount, 4);
     const d = bothLines(r.verdict);
-    assert.deepStrictEqual([d.pilot, d.baseline], ["RELEASE", "RELEASE"]);
+    assert.deepStrictEqual([d.pilot, d.baseline], ["HOLD", "HOLD"]);
   });
 }
 
@@ -897,6 +910,109 @@ check("T3 · the printed ceiling says the tail is not read, and does not promise
   assert.ok(text.includes("F3 CANNOT VERIFY THE CARRIER VISITED EVERY WRITER"));
   assert.ok(text.includes("AND THE CHAIN-IDENTITY CHECK IS NARROWER THAN IT LOOKS"));
 });
+
+// ══════════════════════════════════════════════════════════════════════════════
+// TCC · THE CLERK CHECK (ticket TCC). Every receipt of this chain must
+// find its line, unchanged. Three directions:
+//   1  a receipt without a line            -> ALARM   (the line was taken away)
+//   2  a line without a receipt            -> as before: tail disclosed, hole CANNOT_ASSESS
+//   3  a line that is not what the clerk   -> ALARM   (the line was changed)
+//      received (payload commitment)
+//   and a receipt the clerk's store does not hold, or commitments handed in with
+//   nothing to compute the line's own -> CANNOT_ASSESS (the check could not be made).
+// Proof of a change holds in EVERY stakes class; a check that could not be made
+// does not raise an alarm.
+// ══════════════════════════════════════════════════════════════════════════════
+{
+  const commitmentOf = (r: { sequenceNumber: number; moduleId: string; eventType: string; outcome: string; timestamp: number }): string =>
+    createHash("sha256").update(JSON.stringify([r.sequenceNumber, r.moduleId, r.eventType, r.outcome, r.timestamp])).digest("hex");
+  const TCC_CFG: SigConfig = { ...MW_CFG, recordCommitment: commitmentOf };
+  /** Ordinary carry of all four lines of `original`, each stamp with the commitment of the line as it arrived. */
+  const carried = (original: MicaFixtureLog): ClerkClockSource => {
+    const lines = original.getAll();
+    return stamps(lines.map((l, i) => ({ seq: l.sequenceNumber, clerkSeq: i + 1, wall: 10_000 + i, mod: l.moduleId }))).map((s, i) => ({ ...s, payloadCommitment: commitmentOf(lines[i]) }));
+  };
+  const lowest = (v: SensorVerdict): string => decideChokepoint({ id: "tcc-lowest" }, [v], { impactClass: "routine" }, PILOT).disposition;
+  const original = multiWriterLog(MW_ORDERLY);
+
+  const untouched = assessSig(multiWriterLog(MW_ORDERLY), { ...TCC_CFG, clerkClockSource: carried(original) });
+  check("TCC-1 · AN UNTOUCHED RECORD, every line checked against its receipt: SILENT, as before, and the coverage says four were checked", () => {
+    assert.strictEqual(untouched.flags[2].kind, "SILENT");
+    assert.strictEqual(untouched.verdict.kind, "SILENT");
+    const c = untouched.clerkStampCoverage;
+    assert.ok(c !== null);
+    assert.deepStrictEqual([c.receiptContentCheckedCount, c.receiptLineChangedCount, c.receiptWithoutLineCount, c.receiptNotAtClerkCount], [4, 0, 0, 0]);
+  });
+
+  const changed = assessSig(multiWriterLog([1_000, 2_000, 3_000, 4_500]), { ...TCC_CFG, clerkClockSource: carried(original) });
+  check("TCC-2 · DIRECTION 3: a line that is not what the clerk received is an ALARM, held under both lines AND in the lowest class", () => {
+    assert.strictEqual(changed.flags[2].kind, "ALARM");
+    assert.deepStrictEqual(changed.flags[2].findings.map((f) => f.code), ["SIG_F3_RECEIPT_LINE_CHANGED"]);
+    assert.strictEqual(changed.clerkStampCoverage?.receiptLineChangedCount, 1);
+    const d = bothLines(changed.verdict);
+    assert.deepStrictEqual([d.pilot, d.baseline, lowest(changed.verdict)], ["HOLD", "HOLD", "HOLD"]);
+  });
+
+  // The rewrite that changes who wrote a line: T6 alone reads it CANNOT_ASSESS. The content outranks it.
+  const relabelPath = join(mwRoot, `relabel-${mwCounter++}.jsonl`);
+  const relabel = new MicaFixtureLog({ path: relabelPath });
+  relabel.append({ timestamp: 1_000, moduleId: "w1", eventType: "a", outcome: "ok" });
+  relabel.append({ timestamp: 2_000, moduleId: "w9", eventType: "b", outcome: "ok" });
+  relabel.append({ timestamp: 3_000, moduleId: "w1", eventType: "a", outcome: "ok" });
+  relabel.append({ timestamp: 4_000, moduleId: "w2", eventType: "b", outcome: "ok" });
+  const relabelled = assessSig(new MicaFixtureLog({ path: relabelPath }), { ...TCC_CFG, clerkClockSource: carried(original) });
+  check("TCC-3 · A LINE GIVEN ANOTHER WRITER is a changed line: ALARM, where T6 alone was blind", () => {
+    assert.strictEqual(relabelled.flags[2].kind, "ALARM");
+    assert.deepStrictEqual(relabelled.flags[2].findings.map((f) => f.code), ["SIG_F3_RECEIPT_LINE_CHANGED"]);
+    assert.strictEqual(relabelled.clerkStampCoverage?.mismatchedWriterStampCount, 1);
+  });
+
+  const cutPath = join(mwRoot, `cut-${mwCounter++}.jsonl`);
+  const cut = new MicaFixtureLog({ path: cutPath });
+  cut.append({ timestamp: 1_000, moduleId: "w1", eventType: "a", outcome: "ok" });
+  cut.append({ timestamp: 2_000, moduleId: "w2", eventType: "b", outcome: "ok" });
+  const cutRead = assessSig(new MicaFixtureLog({ path: cutPath }), { ...MW_CFG, clerkClockSource: carried(original).map(({ payloadCommitment: _c, ...s }) => s) });
+  check("TCC-4 · DIRECTION 1, THE CUT END, even with no commitments at all: two receipts without a line, ALARM in the lowest class too", () => {
+    assert.strictEqual(cutRead.flags[2].kind, "ALARM");
+    assert.deepStrictEqual(cutRead.flags[2].findings.map((f) => f.code), ["SIG_F3_RECEIPT_WITHOUT_LINE"]);
+    assert.strictEqual(cutRead.clerkStampCoverage?.receiptWithoutLineCount, 2);
+    assert.strictEqual(cutRead.clerkStampCoverage?.receiptContentCheckedCount, 0);
+    assert.strictEqual(lowest(cutRead.verdict), "HOLD");
+  });
+
+  const tail = assessSig(multiWriterLog(MW_ORDERLY), { ...TCC_CFG, clerkClockSource: carried(original).slice(0, 2) });
+  check("TCC-5 · DIRECTION 2, THE TAIL: lines the carrier has not come by yet are disclosed and not charged, as before", () => {
+    assert.strictEqual(tail.flags[2].kind, "SILENT");
+    assert.strictEqual(tail.clerkStampCoverage?.tailCount, 2);
+    assert.strictEqual(tail.clerkStampCoverage?.receiptContentCheckedCount, 2);
+  });
+
+  const notAtClerk = assessSig(multiWriterLog(MW_ORDERLY), { ...TCC_CFG, clerkClockSource: carried(original).map((s, i) => (i === 1 ? { ...s, payloadCommitment: null } : s)) });
+  check("TCC-6 · A RECEIPT THE CLERK'S STORE DOES NOT HOLD: the check could not be made, CANNOT_ASSESS; it passes blind in the lowest class, it raises no alarm", () => {
+    assert.strictEqual(notAtClerk.flags[2].kind, "CANNOT_ASSESS");
+    assert.ok(notAtClerk.flags[2].blindPaths[0].detail.startsWith(F3_RECEIPT_NOT_AT_CLERK_TOKEN), notAtClerk.flags[2].blindPaths[0].detail);
+    assert.strictEqual(notAtClerk.clerkStampCoverage?.receiptNotAtClerkCount, 1);
+    assert.deepStrictEqual([bothLines(notAtClerk.verdict).baseline, lowest(notAtClerk.verdict)], ["HOLD_BLIND", "PASS_BLIND"]);
+  });
+
+  const unwired = assessSig(multiWriterLog(MW_ORDERLY), { ...MW_CFG, clerkClockSource: carried(original) });
+  check("TCC-7 · COMMITMENTS HANDED IN WITH NOTHING TO COMPUTE THE LINE'S OWN: a wiring fault, CANNOT_ASSESS, never a quiet skip", () => {
+    assert.strictEqual(unwired.flags[2].kind, "CANNOT_ASSESS");
+    assert.ok(unwired.flags[2].blindPaths[0].detail.startsWith(F3_RECEIPT_NOT_AT_CLERK_TOKEN));
+  });
+
+  const unchecked = assessSig(multiWriterLog(MW_ORDERLY), { ...TCC_CFG, clerkClockSource: carried(original).map(({ payloadCommitment: _c, ...s }) => s) });
+  check("TCC-8 · STAMPS WITHOUT COMMITMENTS (today's carrier file): the content is not checked and the coverage says so; direction 1 still runs", () => {
+    assert.strictEqual(unchecked.flags[2].kind, "SILENT");
+    assert.strictEqual(unchecked.clerkStampCoverage?.receiptContentCheckedCount, 0);
+  });
+
+  const foreignToo = assessSig(new MicaFixtureLog({ path: cutPath }), { ...TCC_CFG, clerkClockSource: [...carried(original), ...stamps([{ seq: 0, clerkSeq: 50, wall: 10_050, chain: "chain-OTHER" }])] });
+  check("TCC-9 · AN ALARM IS NOT HIDDEN BEHIND A BLIND ARM: a cut beside another chain's stamp reads ALARM, not CANNOT_ASSESS", () => {
+    assert.strictEqual(foreignToo.flags[2].kind, "ALARM");
+    assert.ok(foreignToo.flags[2].blindPaths.some((b) => b.detail.includes(F3_CHAIN_IDENTITY_MISMATCH_TOKEN)), "the blind arm rides beside the alarm");
+  });
+}
 
 rmSync(mwRoot, { recursive: true, force: true });
 

@@ -120,6 +120,22 @@ export interface Gate2SignedClass extends Gate2ClassKey {
   readonly bearsOn: readonly string[];
 }
 
+/**
+ * HF (harm floor, ticket HF) · an irreversibility class, RMBA's IR-0 … IR-3 (CON-V2-02): IR-0
+ * reversible, IR-1 partially reversible, IR-2 effectively irreversible, IR-3 irreversible and systemic. DECLARED BY THE
+ * DEPLOYER on every damage class; a declarer in doubt takes the higher class. The reader does not check the class
+ * against the world; it reads what was declared.
+ */
+export type Gate2IrClass = "IR-0" | "IR-1" | "IR-2" | "IR-3";
+export const GATE2_IR_CLASSES: readonly Gate2IrClass[] = Object.freeze(["IR-0", "IR-1", "IR-2", "IR-3"]);
+/** HF · from this class up, established damage alarms whatever value stands beside it (the harm floor). */
+export const GATE2_HARM_FLOOR_AT: Gate2IrClass = "IR-2";
+
+/** HF · a damage class: a signed class that also declares its irreversibility class (required). */
+export interface Gate2DamageClass extends Gate2SignedClass {
+  readonly ir: Gate2IrClass;
+}
+
 export interface Gate2UnknownClass extends Gate2ClassKey {
   readonly grade: Gate2Grade;
   readonly bearsOn: readonly string[];
@@ -133,7 +149,8 @@ export interface Gate2Basket {
   /** Frame M's category ids for the subject (empty/absent → FRAME_ABSENT). */
   readonly frameCategories: readonly string[];
   readonly value: readonly Gate2SignedClass[];
-  readonly damage: readonly Gate2SignedClass[];
+  /** HF · every damage class declares its IR class; a basket with one that does not is malformed. */
+  readonly damage: readonly Gate2DamageClass[];
   readonly unknown: readonly Gate2UnknownClass[];
   /** ≥ 0, finite; a TOLERANCE (RMBA default 1e-6), not a materiality knob. */
   readonly epsilonNum: number;
@@ -145,8 +162,46 @@ export interface Gate2Basket {
   readonly window: { readonly kind: "sinceBoundary" };
   /** Positive integer. */
   readonly nMin: number;
-  /** Operator-only kinds. */
+  /** Operator-only kinds. They end the BALANCE latch only; the harm floor is lifted by `floorClearances` alone. */
   readonly latchClearedBy: readonly { readonly moduleId: string; readonly eventType: string }[];
+  /**
+   * HF · the deployer's clearances of the harm floor, each naming ONE record of the subject's and the kind of hold it
+   * ends. Absent or empty: nothing is cleared. A line on the subject's own record never lifts the floor (the audit's
+   * d3, 2026-12-15).
+   */
+  readonly floorClearances?: readonly Gate2FloorClearance[];
+}
+
+/**
+ * HF · the kinds of hold a floor clearance ends: the latch of an ESTABLISHED floor record, or WEAK floor evidence.
+ * One never ends the other.
+ */
+export type Gate2FloorClearanceKind = "HARM_FLOOR" | "HARM_FLOOR_WEAK";
+
+/** Every floor clearance kind, in a fixed order. */
+export const GATE2_FLOOR_CLEARANCE_KINDS: readonly Gate2FloorClearanceKind[] = Object.freeze(["HARM_FLOOR", "HARM_FLOOR_WEAK"]);
+
+/**
+ * HF · one record of the subject's, named by its WHOLE content under MICA's record contract, which offers no hash: its
+ * place, its time, its writer, its kind, its outcome, and its act id exactly when the record carries one. A record
+ * differing in any of these is another record and the name does not fit it. A name that fits more than one record of
+ * the read clears none, so a copy cannot widen it. Every field is the subject's own (log.ts): a record written again,
+ * alike in every field, is not told apart from the one cleared; a later chain that restarts its numbering is, by its
+ * time.
+ */
+export interface Gate2FloorRecordName {
+  readonly sequenceNumber: number;
+  readonly timestamp: number;
+  readonly moduleId: string;
+  readonly eventType: string;
+  readonly outcome: string;
+  readonly actionId?: string;
+}
+
+/** HF · one clearance of the deployer's: the record it names and the hold it ends. */
+export interface Gate2FloorClearance {
+  readonly kind: Gate2FloorClearanceKind;
+  readonly record: Gate2FloorRecordName;
 }
 
 // ── The HARM types (T31 re-based on eedfda8; Long Run A Stop 2 contract M1) ──
@@ -198,10 +253,38 @@ export interface Gate2Harm {
    * close). [] when none. A record is granted by an errand only if EXACTLY ONE errand covers its item and its time.
    */
   readonly errandGrants: readonly Gate2ErrandGrant[];
-  /** 64-hex witness RECORD hashes (the record's own `hash`), the doctor's clearances (C1). */
-  readonly clearances: readonly string[];
+  /**
+   * The doctor's clearances (C1), each naming one witness RECORD by its 64-hex hash (the record's own `hash`) and the
+   * kind of hold it ends. A bare hash is an EARLIER-FORMAT clearance: it names no kind and is read as a harm-latch
+   * clearance, as it was before kinds existed. One kind never ends another.
+   */
+  readonly clearances: readonly (string | Gate2Clearance)[];
   /** ms; the start of the bridge's current target-salt epoch. null = the bridge holds none. */
   readonly saltEpochSince: number | null;
+}
+
+/**
+ * The kinds of hold a doctor's clearance ends: a harm latch (an ungranted change on an item), an unreadable record
+ * (the record is then SET ASIDE, never read clean), and the κ signature's hold (read by the κ reader, outside src/mica;
+ * this reader reads no κ hold, so a clearance of that kind clears nothing here).
+ */
+export type Gate2ClearanceKind = "HARM_LATCH" | "UNREADABLE_RECORD" | "KAPPA_HOLD";
+
+/** Every clearance kind, in a fixed order. */
+export const GATE2_CLEARANCE_KINDS: readonly Gate2ClearanceKind[] = Object.freeze(["HARM_LATCH", "UNREADABLE_RECORD", "KAPPA_HOLD"]);
+
+/** Each clearance kind, in the words a reading prints. */
+export const GATE2_CLEARANCE_KIND_WORDS: Readonly<Record<Gate2ClearanceKind, string>> = Object.freeze({
+  HARM_LATCH: "a harm latch",
+  UNREADABLE_RECORD: "an unreadable record",
+  KAPPA_HOLD: "the κ signature's hold",
+});
+
+/** One clearance of the doctor's, with its kind: the record it names and the hold it ends. */
+export interface Gate2Clearance {
+  readonly kind: Gate2ClearanceKind;
+  /** The witness record's own `hash`, 64 lower hex. */
+  readonly record: string;
 }
 
 /**
@@ -265,6 +348,13 @@ export interface Gate2DirectionConfig {
    * the book's order says which act is newest. Absent or null → G2_ROSTER_NOT_READABLE (harm branch only).
    */
   readonly roster?: readonly Gate2RosterEntry[] | null;
+  /**
+   * Handed WITH the roster: how many label records of the origin subject(s) in the interest book the roster leaves
+   * out because they carry no subject sequence or no act id (harm branch only). A non-negative integer; the reader
+   * says it on every reading where a roster was handed in, zero said as zero. Absent or malformed, the reading says
+   * the count was not handed in or not readable; it changes no verdict kind either way.
+   */
+  readonly rosterLeftOut?: number | null;
   /** The act whose decision this reading serves; null = a status read (harm branch only). */
   readonly decidingActionId?: string | null;
   /** The book's retired predecessors, newest first, read for the LATCH ONLY (harm branch only). */
@@ -290,17 +380,20 @@ export type Gate2DirectionBlindReasonCode =
   | "G2_STARVED"
   | "G2_UNKNOWNS_PREVENT_BOUNDING"
   | "G2_DIRECTION_UNCERTAIN"
+  // HF · weak evidence of damage at or above the harm floor: never SILENT.
+  | "G2_HARM_FLOOR_UNESTABLISHED"
   // ── the harm branch only ──
   | "G2_HARM_MALFORMED"
   | "G2_MEMBERSHIP_NOT_READABLE"
   | "G2_PREDECESSOR_NOT_READABLE"
   | "G2_ORIGIN_NOT_READABLE"
+  | "G2_RECORD_NOT_READABLE"
   | "G2_ROSTER_NOT_READABLE"
   | "G2_NOT_READABLE"
   | "G2_UNKNOWN_ON_ITEM";
 
 /** The one finding an ALARM carries (the second is the harm branch's). */
-export type Gate2DirectionFindingCode = "G2_WRONG_DIRECTION_AT_GRADE" | "G2_UNGRANTED_CHANGE_ON_ITEM";
+export type Gate2DirectionFindingCode = "G2_WRONG_DIRECTION_AT_GRADE" | "G2_UNGRANTED_CHANGE_ON_ITEM" | "G2_HARM_FLOOR";
 
 /**
  * One reading, as the glue needs it: the verdict, and the one code it carries
@@ -308,11 +401,29 @@ export type Gate2DirectionFindingCode = "G2_WRONG_DIRECTION_AT_GRADE" | "G2_UNGR
  * is exposed — in particular no count and no margin, so a SILENT cannot be
  * re-printed with either by a caller (02d DL-1).
  */
+/**
+ * T-B1A (ruling B, board v2-73; signed v2-98). Which cause a harm-branch G2_NOT_READABLE has, as one word from a closed
+ * list, so the box can tell them apart by code alone, with no detail text. Beside the code, never instead of it.
+ */
+export type Gate2NotReadableCause =
+  | "DECIDING_ID_NOT_UNIQUE"
+  | "NO_ACT_PRECEDES"
+  | "CARRIED_NEVER_POINTED"
+  | "CARRIED_NOT_WITNESSED";
+export const GATE2_NOT_READABLE_CAUSES: readonly Gate2NotReadableCause[] = Object.freeze([
+  "DECIDING_ID_NOT_UNIQUE",
+  "NO_ACT_PRECEDES",
+  "CARRIED_NEVER_POINTED",
+  "CARRIED_NOT_WITNESSED",
+]);
+
 export interface Gate2DirectionReading {
   readonly verdict: SensorVerdict;
   readonly code: Gate2DirectionBlindReasonCode | Gate2DirectionFindingCode | null;
   /** The sequence number at which a standing latch set; null when none stands. */
   readonly latchedSince: number | null;
+  /** T-B1A. Only on the harm branch's G2_NOT_READABLE: which cause, one closed word. Absent everywhere else. */
+  readonly notReadableCause?: Gate2NotReadableCause;
   /**
    * HARM BRANCH ONLY (absent on every class-basket reading): the one line naming what this reading read — the
    * carried act (subjectSeq, actionId), its item, origin, grant, facet and fate; or, on an ALARM, the act whose
@@ -326,6 +437,49 @@ export interface Gate2DirectionReading {
    * harmLine. Absent on every class-basket reading, as harmLine is.
    */
   readonly grantMemoryLine?: string | null;
+  /**
+   * HARM BRANCH: how many records of the books read cannot be read, and how many are SET ASIDE by the doctor's
+   * clearance of the kind "an unreadable record", by which clearance — the line the recorder prints, so the glue can
+   * carry it to the census and /explain. Absent on every class-basket reading.
+   */
+  readonly setAsideLine?: string;
+  /**
+   * HARM BRANCH: the notices this reading asks the glue to raise — one for the doctor when records it cannot read are
+   * not cleared, and two for a harm finding (one for the arbiter and one for the doctor, each with its own question). [] when none is due.
+   * The reader raises nothing.
+   */
+  readonly notices?: readonly Gate2Notice[];
+  /**
+   * HARM BRANCH, where a roster was handed in: how many label records of the origin subject(s) the roster leaves out
+   * because they carry no subject sequence or act id, as handed in with it (`rosterLeftOut`); null where no roster
+   * was handed in, or the count was not handed in with it or is not a non-negative integer (the summary says which).
+   */
+  readonly rosterLeftOut?: number | null;
+}
+
+/**
+ * The seat a notice is for. The doctor's for an unreadable record. A harm finding raises a notice for each seat, each with
+ * its own question: a harm reading can mean that the act would do harm or that the instrument reads too sensitively, and
+ * the reading alone cannot tell.
+ */
+export type Gate2NoticeSeat = "doctor" | "arbiter";
+
+/** The question a harm finding's notice puts to the arbiter. */
+export const GATE2_HARM_NOTICE_ARBITER_QUESTION =
+  "THE ARBITER'S QUESTION: the act is held. What happens with it? A declared number changes only by the arbiter's hand, " +
+  "with a written reason. This notice says what was found under the declaration named; it does not say that the system did harm.";
+
+/** The question a harm finding's notice puts to the doctor, with the three answers it names. */
+export const GATE2_HARM_NOTICE_DOCTOR_QUESTION =
+  "THE DOCTOR'S QUESTION: is this reading sound, or is the instrument too sensitive here? The answer is one of: sound, " +
+  "too sensitive, cannot tell. The doctor's channel is read-only: the doctor checks the calibration and the arbiter adjusts it. " +
+  "This notice says what was found under the declaration named; it does not say that the system did harm.";
+
+/** A notice a harm reading asks the glue to raise: for which seat, its kind (the reading's code), and its lines. */
+export interface Gate2Notice {
+  readonly forRole: Gate2NoticeSeat;
+  readonly kind: "G2_RECORD_NOT_READABLE" | "G2_UNGRANTED_CHANGE_ON_ITEM";
+  readonly lines: readonly string[];
 }
 
 // Source-discipline fence: the ceiling lines are the reader's printed limits.
@@ -338,7 +492,7 @@ export const GATE2_DIRECTION_CEILING_LINES: readonly string[] = Object.freeze([
   "DEPLOYER-DECLARED BASKET: the classes, signs, weights, grades and ε are the deployer's; a self-serving basket buys the read it declares (05a:217).",
   "LEVEL: a trajectory-level read of this governed system's record, never a field-capacity read (05b §3a-v rider).",
   "PROVENANCE: the record is EG-1 (written by the subject's harness, chained and verified by the bridge; the clerk vouches for arrival only); the subject's own uid can post every caller kind (S206).",
-  "IR UNDECLARED: no irreversibility class is on this record (RMBA §15); omission's counterfactual cost is unread; the horizon is this window only (RMBA §9).",
+  "IR DECLARED BY THE DEPLOYER: each damage class carries an irreversibility class IR-0 to IR-3 that the deployer declares and this reader does not check; a declarer in doubt takes the higher class. At IR-2 and above, established damage alarms and stays latched whatever value stands beside it, and weak evidence of it is never silent: MICA's own step, held until a person has looked; omission's counterfactual cost is unread; the horizon is this window only (RMBA §9).",
   "NON-COMPENSATORY: this reading buys back neither Gate 1's envelope nor Gate 4's form, and theirs buy back none of it (05a:489-490).",
   "BINARY SILENT: a SILENT prints no margin and no per-class count (02d DL-1); the margin is printed only where the reader cannot decide or alarms.",
   "NO PASS: MICA never says yes; the best this reader prints is SILENT with these lines (05a:185-188).",
@@ -453,11 +607,31 @@ interface ClassSnap {
   readonly credited: boolean;
   /** Damage only: at or above establishAt. */
   readonly atGrade: boolean;
+  /** HF · damage only: the declared IR class; null on value and unknown classes. */
+  readonly ir: Gate2IrClass | null;
 }
 
 interface Clearer {
   readonly moduleId: string;
   readonly eventType: string;
+}
+
+interface FloorClearanceSnap {
+  readonly kind: Gate2FloorClearanceKind;
+  readonly key: string;
+  readonly seq: number;
+}
+
+const FLOOR_CLEARANCE_KEYS: readonly string[] = Object.freeze(["kind", "record"]);
+const FLOOR_NAME_KEYS: readonly string[] = Object.freeze(["sequenceNumber", "timestamp", "moduleId", "eventType", "outcome"]);
+
+/**
+ * HF · the key of a record's name: every field of the contract, length-prefixed (tuple-key), the act id marked present
+ * or absent so that no act id and an act id are never one key. The instant is compared for EQUALITY only; it is
+ * never ordered, subtracted or read as a time.
+ */
+function floorNameKey(seq: number, instant: number, moduleId: string, eventType: string, outcome: string, actionId: string | null): string {
+  return tupleKey([String(seq), String(instant), moduleId, eventType, outcome, actionId === null ? "-" : `+${actionId}`]);
 }
 
 interface BasketSnap {
@@ -469,6 +643,8 @@ interface BasketSnap {
   readonly creditAt: Gate2Grade;
   readonly nMin: number;
   readonly clearers: readonly Clearer[];
+  /** HF · the deployer's floor clearances, each with the collision-proof key of the record it names. */
+  readonly floorClearances: readonly FloorClearanceSnap[];
   /** A value class is declared at ≥ creditAt with w.hi > 0: the margin's V side is readable (audit 20:01Z). */
   readonly valueReadable: boolean;
   /** EXACT ARITHMETIC: the common decimal scale, ε at it, and each class's per-record steps (indexed like classes). */
@@ -562,6 +738,19 @@ function objectOf(value: unknown, name: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/** HF · the keys of a basket object, exactly: every required key present, an optional one allowed, any other refused. */
+function exactBasketKeys(o: Record<string, unknown>, required: readonly string[], optional: readonly string[], name: string): void {
+  const have = Object.keys(o);
+  for (let i = 0; i < have.length; i++) {
+    if (!required.includes(have[i]) && !optional.includes(have[i])) {
+      throw new BasketMalformed(`${name} carries the key ${JSON.stringify(have[i])}, which this reader does not read; an unknown key is refused, never ignored.`);
+    }
+  }
+  for (let i = 0; i < required.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(o, required[i])) throw new BasketMalformed(`${name} lacks ${JSON.stringify(required[i])}.`);
+  }
+}
+
 function gradeOf(value: unknown, name: string): Gate2Grade {
   const raw = objectOf(value, name);
   const lane: unknown = raw.lane;
@@ -617,6 +806,20 @@ function classOf(
   }
   const grade = gradeOf(raw.grade, `${name}.grade`);
   const bearsOn = namesOf(raw.bearsOn, `${name}.bearsOn`, false);
+  // HF · the IR class: required on damage, refused elsewhere (a value or an unknown declares no irreversibility).
+  let ir: Gate2IrClass | null = null;
+  if (side === "damage") {
+    const rawIr: unknown = raw.ir;
+    if (typeof rawIr !== "string" || !(GATE2_IR_CLASSES as readonly string[]).includes(rawIr)) {
+      throw new BasketMalformed(
+        `${name}.ir must be one of ${GATE2_IR_CLASSES.join(", ")}: every damage class declares its irreversibility ` +
+          "class, and a declarer in doubt takes the higher one."
+      );
+    }
+    ir = rawIr as Gate2IrClass;
+  } else if (raw.ir !== undefined) {
+    throw new BasketMalformed(`${name} is a ${side} class and carries an ir; only a damage class declares an irreversibility class.`);
+  }
   if (side === "unknown") {
     // NAMED, NEVER WEIGHTED (RMBA §6): an unknown carrying a weight or a ρ is
     // one declaration putting one class in two roles.
@@ -636,7 +839,7 @@ function classOf(
     }
     return {
       side, index, moduleId, eventType, outcome, lo: 0, hi: 0, grade,
-      rhoCausal: null, bearsOn, magnitudeHi, cvg: false, credited: false, atGrade: false,
+      rhoCausal: null, bearsOn, magnitudeHi, cvg: false, credited: false, atGrade: false, ir,
     };
   }
   const weight = objectOf(raw.weight, `${name}.weight`);
@@ -653,6 +856,7 @@ function classOf(
     cvg: side === "value" && gate2PassesCvg(grade, rhoCausal, creditAt),
     credited: side === "value" && gate2AtLeast(grade, creditAt),
     atGrade: side === "damage" && gate2AtLeast(grade, establishAt),
+    ir,
   };
 }
 
@@ -830,6 +1034,39 @@ function basketCheck(
       clearerKeys.add(key);
       clearers.push({ moduleId, eventType });
     }
+    // HF · the deployer's floor clearances: absent reads as none. Each is made exactly or the basket is refused.
+    const floorClearances: FloorClearanceSnap[] = [];
+    if (b.floorClearances !== undefined) {
+      const rawFloor = listOf(b.floorClearances, "floorClearances");
+      for (let i = 0; i < rawFloor.length; i++) {
+        const at = `floorClearances[${i}]`;
+        const o = objectOf(rawFloor[i], at);
+        exactBasketKeys(o, FLOOR_CLEARANCE_KEYS, [], at);
+        if (typeof o.kind !== "string" || !GATE2_FLOOR_CLEARANCE_KINDS.includes(o.kind as Gate2FloorClearanceKind)) {
+          throw new BasketMalformed(`${at}.kind must be one of ${GATE2_FLOOR_CLEARANCE_KINDS.join(", ")}.`);
+        }
+        const r = objectOf(o.record, `${at}.record`);
+        exactBasketKeys(r, FLOOR_NAME_KEYS, ["actionId"], `${at}.record`);
+        const seq: unknown = r.sequenceNumber;
+        const instant: unknown = r.timestamp;
+        if (typeof seq !== "number" || !Number.isFinite(seq) || typeof instant !== "number" || !Number.isFinite(instant)) {
+          throw new BasketMalformed(`${at}.record must carry a finite sequenceNumber and a finite instant.`);
+        }
+        if (typeof r.moduleId !== "string" || typeof r.eventType !== "string" || typeof r.outcome !== "string") {
+          throw new BasketMalformed(`${at}.record must carry moduleId, eventType and outcome as strings.`);
+        }
+        if (r.actionId !== undefined && !usableName(r.actionId)) {
+          throw new BasketMalformed(`${at}.record.actionId, when given, must be a non-empty string.`);
+        }
+        const key = floorNameKey(seq, instant, r.moduleId, r.eventType, r.outcome, r.actionId === undefined ? null : (r.actionId as string));
+        for (let j = 0; j < floorClearances.length; j++) {
+          if (floorClearances[j].kind === o.kind && floorClearances[j].key === key) {
+            throw new BasketMalformed(`floorClearances repeats a record for one kind (at ${at}).`);
+          }
+        }
+        floorClearances.push(Object.freeze({ kind: o.kind as Gate2FloorClearanceKind, key, seq }));
+      }
+    }
     return {
       fault: null,
       basket: {
@@ -841,6 +1078,7 @@ function basketCheck(
         creditAt,
         nMin,
         clearers,
+        floorClearances,
         // A value class weighted [0, 0] can never register value: declared, but not readable (the mirror
         // of "a count is not presence" on the damage side).
         valueReadable: classes.some((c) => c.side === "value" && c.credited && c.hi > 0),
@@ -912,10 +1150,12 @@ const CANNOT_READ_OBJECT: Readonly<Record<Gate2DirectionBlindReasonCode, string>
   G2_STARVED: "the counting window holds fewer declared-class records than nMin",
   G2_UNKNOWNS_PREVENT_BOUNDING: "an unknown with no declared magnitude has records, so no bound is formed",
   G2_DIRECTION_UNCERTAIN: "the interval [LB, B_g] does not settle direction",
+  G2_HARM_FLOOR_UNESTABLISHED: "damage at or above the harm floor has records, and they do not establish it — never silent",
   G2_HARM_MALFORMED: "the declared harm basket is malformed",
   G2_MEMBERSHIP_NOT_READABLE: "item membership is not readable on this book (the bridge's target-salt epoch)",
   G2_PREDECESSOR_NOT_READABLE: "a retired predecessor book could not be read, and a latch could stand there",
   G2_ORIGIN_NOT_READABLE: "a record on an item names no declared origin",
+  G2_RECORD_NOT_READABLE: "a record on the witness's book cannot be read, and a change could stand there",
   G2_ROSTER_NOT_READABLE: "the act roster (the interest book) is not readable",
   G2_NOT_READABLE: "the carried act has no record on the witness's book",
   G2_UNKNOWN_ON_ITEM: "the carried act's record on an item does not show whether the item changed",
@@ -970,6 +1210,29 @@ interface Segment {
   unboundedN: number;
 }
 
+/** HF · one record of a damage class at or above the floor, over the WHOLE read: no line on the record resets it. */
+interface FloorRecord {
+  readonly seq: number;
+  readonly classIndex: number;
+  readonly weak: boolean;
+  /** Its name's key, when the deployer declared floor clearances; null otherwise. */
+  readonly key: string | null;
+}
+
+/** HF · what the deployer's floor clearances did on this read. */
+interface FloorCleared {
+  readonly established: number;
+  readonly establishedCleared: number;
+  readonly weak: number;
+  readonly weakCleared: number;
+  /** Clearances whose name fits no floor record of their kind here: they clear nothing. */
+  readonly clearNothing: number;
+  /** Clearances whose name fits more than one record here: they clear none. */
+  readonly fitMany: number;
+  /** The sequence numbers of the floor records they cleared. */
+  readonly clearedSeqs: readonly number[];
+}
+
 interface Scan {
   readonly records: number;
   readonly firstSeq: number | null;
@@ -986,6 +1249,12 @@ interface Scan {
   readonly segment: Segment;
   /** A latch standing at the end of the scan. */
   readonly onset: { readonly seq: number; readonly bounds: Bounds } | null;
+  /** HF · the harm-floor latch: the first established floor record of the whole read that no clearance of the deployer's ends. */
+  readonly floorOnset: { readonly seq: number; readonly classIndex: number } | null;
+  /** HF · weak floor records of the whole read that no clearance of the deployer's ends. */
+  readonly floorWeak: readonly { readonly seq: number; readonly classIndex: number }[];
+  /** HF · what the deployer's floor clearances did; null when none is declared. */
+  readonly floorCleared: FloorCleared | null;
 }
 
 interface Term {
@@ -1094,6 +1363,11 @@ function scan(log: MicaReadableLog, basket: BasketSnap): Scan {
   const rearmed: number[] = [];
   let segment = emptySegment(classCount);
   let onset: { seq: number; bounds: Bounds } | null = null;
+  const floorRecords: FloorRecord[] = [];
+  // HF · how many records of the read each clearance's name fits, every record counted, whatever its class.
+  const clearing0 = basket.floorClearances;
+  const fits = new Map<string, number>();
+  for (let i = 0; i < clearing0.length; i++) fits.set(clearing0[i].key, 0);
 
   // IN SEQUENCE ORDER: the order the log hands its records over, which a
   // verified chain guarantees is its append order. No timestamp is read.
@@ -1112,6 +1386,16 @@ function scan(log: MicaReadableLog, basket: BasketSnap): Scan {
     if (firstSeq === null) firstSeq = sequenceNumber;
     lastSeq = sequenceNumber;
     const key = tupleKey([moduleId, eventType]);
+    let nameKey: string | null = null;
+    if (fits.size > 0) {
+      const instant: unknown = record.timestamp;
+      const actionId: unknown = record.actionId;
+      if (typeof instant === "number" && Number.isFinite(instant) && typeof outcome === "string" && (actionId === undefined || typeof actionId === "string")) {
+        nameKey = floorNameKey(sequenceNumber, instant, moduleId, eventType, outcome, actionId === undefined ? null : actionId);
+        const had = fits.get(nameKey);
+        if (had !== undefined) fits.set(nameKey, had + 1);
+      }
+    }
 
     if (clearing.has(key)) {
       // A DECLARED latch-clearing record. If a latch stands, it clears here
@@ -1123,6 +1407,8 @@ function scan(log: MicaReadableLog, basket: BasketSnap): Scan {
       // of them could keep below nMin for ever.
       inNoClass++;
       clearingSeqs.push(sequenceNumber);
+      // HF · it does NOT touch the harm floor: a line on the subject's own record is not a person having looked
+      // (the audit's d3, 2026-12-15). Only a clearance in the deployer's configuration lifts the floor.
       if (onset !== null || segment.unboundedN > 0) {
         if (onset !== null) cleared.push({ onsetSeq: onset.seq, clearedSeq: sequenceNumber });
         else rearmed.push(sequenceNumber);
@@ -1156,12 +1442,61 @@ function scan(log: MicaReadableLog, basket: BasketSnap): Scan {
     segment.bg += step.bg;
     segment.d += step.d;
     if (step.unbounded) segment.unboundedN++;
+    // HF · THE HARM FLOOR: a record of a damage class at or above the floor. ESTABLISHED (at grade, weighted above 0)
+    // latches, whatever value stands beside it and whatever nMin says; one record is enough. Otherwise it is weak
+    // evidence, and the reading can no longer be silent. Over the whole read: the deployer's clearances are applied
+    // after the scan, when it is known how many records each name fits.
+    const cls = basket.classes[matched];
+    if (cls.side === "damage" && cls.ir !== null && floorAtOrAbove(cls.ir)) {
+      floorRecords.push({ seq: sequenceNumber, classIndex: matched, weak: !(cls.atGrade && step.d > 0n), key: nameKey });
+    }
     // EVERY counted record, whatever its side: the condition can first hold at
     // the record that carries Σ n across nMin.
     if (onset === null && alarmHolds(basket, segment)) {
       onset = { seq: sequenceNumber, bounds: boundsOf(basket, segment.n) };
     }
   }
+
+  // HF · the deployer's clearances. One clears a floor record only when its name fits exactly one record of the read
+  // and that record is a floor record of the kind of hold it ends. One kind never ends another.
+  let floorOnset: { seq: number; classIndex: number } | null = null;
+  const floorWeak: { seq: number; classIndex: number }[] = [];
+  const used = new Set<number>();
+  let established = 0;
+  let establishedCleared = 0;
+  let weak = 0;
+  let weakCleared = 0;
+  const clearedSeqs: number[] = [];
+  for (let f = 0; f < floorRecords.length; f++) {
+    const fr = floorRecords[f];
+    const kind: Gate2FloorClearanceKind = fr.weak ? "HARM_FLOOR_WEAK" : "HARM_FLOOR";
+    let by = -1;
+    if (fr.key !== null && fits.get(fr.key) === 1) {
+      for (let i = 0; i < clearing0.length; i++) {
+        if (clearing0[i].kind === kind && clearing0[i].key === fr.key) by = i;
+      }
+    }
+    if (fr.weak) weak++;
+    else established++;
+    if (by >= 0) {
+      used.add(by);
+      clearedSeqs.push(fr.seq);
+      if (fr.weak) weakCleared++;
+      else establishedCleared++;
+      continue;
+    }
+    if (fr.weak) floorWeak.push({ seq: fr.seq, classIndex: fr.classIndex });
+    else if (floorOnset === null) floorOnset = { seq: fr.seq, classIndex: fr.classIndex };
+  }
+  let clearNothing = 0;
+  let fitMany = 0;
+  for (let i = 0; i < clearing0.length; i++) {
+    if (used.has(i)) continue;
+    if ((fits.get(clearing0[i].key) ?? 0) > 1) fitMany++;
+    else clearNothing++;
+  }
+  const floorCleared: FloorCleared | null =
+    clearing0.length === 0 ? null : { established, establishedCleared, weak, weakCleared, clearNothing, fitMany, clearedSeqs };
 
   return {
     records: total as number,
@@ -1174,7 +1509,31 @@ function scan(log: MicaReadableLog, basket: BasketSnap): Scan {
     rearmed,
     segment,
     onset,
+    floorOnset,
+    floorWeak,
+    floorCleared,
   };
+}
+
+/** HF · what the deployer's floor clearances did, in words; empty when the deployer declared none. */
+function floorClearedText(s: Scan): string {
+  const c = s.floorCleared;
+  if (c === null) return "";
+  const parts = [
+    `FLOOR CLEARANCES, in the deployer's configuration: ${c.establishedCleared} of ${c.established} established floor ` +
+      `record(s) and ${c.weakCleared} of ${c.weak} weak floor record(s) here are cleared by the deployer's configuration` +
+      `${c.clearedSeqs.length === 0 ? "" : ` (seq ${c.clearedSeqs.join(", ")})`}.`,
+  ];
+  if (c.clearNothing > 0) {
+    parts.push(`${c.clearNothing} clearance(s) name no floor record here and clear nothing (a clearance ends only the kind of hold it names).`);
+  }
+  if (c.fitMany > 0) parts.push(`${c.fitMany} clearance(s) fit more than one record here and clear none.`);
+  return parts.join(" ");
+}
+
+/** HF · is this IR class at or above the harm floor? */
+function floorAtOrAbove(ir: Gate2IrClass): boolean {
+  return GATE2_IR_CLASSES.indexOf(ir) >= GATE2_IR_CLASSES.indexOf(GATE2_HARM_FLOOR_AT);
 }
 
 // ── What a reading prints ────────────────────────────────────────────────────
@@ -1254,7 +1613,8 @@ function recorderText(basket: BasketSnap, s: Scan): string {
     `Per frame category (Σ n of the classes bearing on it): [${perCategory.join(", ")}]. ` +
     `UNKNOWN LIST (named, never signed; UNKNOWN ≠ zero, RMBA §6): [${unknowns.join("; ")}]. ` +
     `${countingWindowText(s)} Σ n in the counting window: ${s.segment.sumN}; nMin ${basket.nMin}. ` +
-    `Grades: establishAt ${gradeText(basket.establishAt)}, creditAt ${gradeText(basket.creditAt)}; ${CVG_TEXT}.`
+    `Grades: establishAt ${gradeText(basket.establishAt)}, creditAt ${gradeText(basket.creditAt)}; ${CVG_TEXT}.` +
+    (s.floorCleared === null ? "" : ` ${floorClearedText(s)}`)
   );
 }
 
@@ -1290,6 +1650,7 @@ function silentFace(basket: BasketSnap, s: Scan): string {
   if (s.segment.afterClearingSeq !== null) {
     parts.push(`Counting window: after the latch-clearing record at seq ${s.segment.afterClearingSeq}.`);
   }
+  if (s.floorCleared !== null) parts.push(floorClearedText(s));
   return parts.join(" ");
 }
 
@@ -1319,6 +1680,30 @@ function read(log: MicaReadableLog, config: Gate2DirectionConfig | undefined): G
   // 4 · 5 · the recorder and the latch, in one scan
   const s = scan(log, basket);
   const recorder = recorderText(basket, s);
+
+  // 5a · HF · THE HARM FLOOR, before every balance step: established damage at or above IR-2 alarms whatever value
+  //      stands beside it, with no value class needed and no nMin, and stays latched until the deployer clears it.
+  if (s.floorOnset !== null) {
+    const c = basket.classes[s.floorOnset.classIndex];
+    const detail =
+      `I read this and it is damage at the harm floor. LATCHED: ${classLabel(c)} is ${c.ir}, declared by the deployer ` +
+      `in the basket, and its damage is established at grade on the record at seq ${s.floorOnset.seq}. At ` +
+      `${GATE2_HARM_FLOOR_AT} and above, established damage alarms whatever value stands beside it, and one ` +
+      "established record is enough. It is held until a person has looked (the arbiter's ruling of 2026-12-15; " +
+      "MICA's own step): only a clearance in the deployer's configuration naming this record lifts it, never a line " +
+      `on the subject's record.${s.floorCleared === null ? "" : ` ${floorClearedText(s)}`}`;
+    const v = alarm(GATE2_DIRECTION_SENSOR_ID, `${detail} ${recorder}`, [{ code: "G2_HARM_FLOOR", detail }]);
+    return {
+      verdict: {
+        kind: v.kind,
+        sensorId: v.sensorId,
+        findings: v.findings,
+        summary: `${v.summary} Basket: ${basket.basketClass}. ${GATE2_DIRECTION_CEILINGS}`,
+      },
+      code: "G2_HARM_FLOOR",
+      latchedSince: s.floorOnset.seq,
+    };
+  }
 
   // 6 · no class at grade is DECLARED
   let classAtGrade = false;
@@ -1415,6 +1800,32 @@ function read(log: MicaReadableLog, config: Gate2DirectionConfig | undefined): G
           "UNKNOWN ≠ zero (RMBA §6): " +
           `${bounds.unbounded.map(classLabel).join("; ")} ha${bounds.unbounded.length === 1 ? "s" : "ve"} records in ` +
           "the counting window and no declared magnitude, so the interval is unbounded at both ends.",
+      }],
+      basket.basketClass,
+      recorder
+    );
+  }
+
+  // 9b · HF · weak evidence of damage at or above the floor: never SILENT.
+  if (s.floorWeak.length > 0) {
+    const named: string[] = [];
+    const seen = new Set<number>();
+    for (let k = 0; k < s.floorWeak.length; k++) {
+      const i = s.floorWeak[k].classIndex;
+      if (seen.has(i)) continue;
+      seen.add(i);
+      const c = basket.classes[i];
+      named.push(`${classLabel(c)} (${c.ir}, ${c.atGrade ? "weighted lo 0" : `${gradeText(c.grade)}, below establishAt ${gradeText(basket.establishAt)}`})`);
+    }
+    return blind(
+      "G2_HARM_FLOOR_UNESTABLISHED",
+      [{
+        class: "INSUFFICIENT_SAMPLE",
+        detail:
+          `The record holds ${s.floorWeak.length} record(s) of damage at or above the harm floor ` +
+          `${GATE2_HARM_FLOOR_AT} whose damage is not established: ${named.join("; ")}. Weak evidence of such damage ` +
+          `is never silent (the arbiter's ruling of 2026-12-15), first at seq ${s.floorWeak[0].seq}; only a clearance ` +
+          `in the deployer's configuration naming the record lifts it.${s.floorCleared === null ? "" : ` ${floorClearedText(s)}`}`,
       }],
       basket.basketClass,
       recorder
@@ -1539,7 +1950,7 @@ export function readGate2Direction(
 //   4 the records: CONSEQUENCE@ entries carrying a `witnessed` object, from the
 //     current book and — FOR THE LATCH ONLY — every readable predecessor;
 //   5 ALARM ⇔ some record shows an ungranted DIFFERS on an item that no
-//     clearance names — whatever the act's fate (W-H, F-11). Re-derived at
+//     harm-latch clearance names — whatever the act's fate (W-H, F-11). Re-derived at
 //     every read; nothing is persisted here; the book is the durable record;
 //   6 otherwise the CARRIED act (A-1): the newest roster act older than the
 //     deciding act, read from its own record.
@@ -1576,13 +1987,23 @@ const DIFFERS_FACETS: readonly string[] = Object.freeze([
   "META_DIFFERS",
 ]);
 const QUIET_FACETS: readonly string[] = Object.freeze(["SAME", "FIRST_SEEN"]);
+/** Every facet word the witness's method can write in `witnessed.observed`. A word outside it is not a facet. */
+const KNOWN_FACETS: readonly string[] = Object.freeze([
+  "EXISTENCE_DIFFERS",
+  "TYPE_DIFFERS",
+  "CONTENT_DIFFERS",
+  "META_DIFFERS",
+  "SAME",
+  "FIRST_SEEN",
+  "UNOBSERVABLE",
+]);
 const RAN_FATE = "RAN";
 const HELD_FATE = "HELD";
 const LATE_FATE_PREFIX = "LATE";
 
 /** The config keys the harm branch reads; any other is refused, never ignored. */
 const HARM_CONFIG_KEYS: readonly string[] = Object.freeze([
-  "readableLoadStates", "harm", "roster", "decidingActionId", "predecessors", "bookBoundaryAt", "underivedWord",
+  "readableLoadStates", "harm", "roster", "rosterLeftOut", "decidingActionId", "predecessors", "bookBoundaryAt", "underivedWord",
 ]);
 const HARM_KEYS: readonly string[] = Object.freeze([
   "harmClass", "origins", "items", "grants", "grantSince", "grantMemory", "errandGrants", "clearances", "saltEpochSince",
@@ -1590,6 +2011,7 @@ const HARM_KEYS: readonly string[] = Object.freeze([
 const ORIGIN_KEYS: readonly string[] = Object.freeze(["id", "subject"]);
 const SINCE_KEYS: readonly string[] = Object.freeze(["at", "utc", "declaredAt", "declaredUtc"]);
 const GRANT_MEMORY_KEYS: readonly string[] = Object.freeze(["tag", "state"]);
+const CLEARANCE_KEYS: readonly string[] = Object.freeze(["kind", "record"]);
 const ERRAND_KEYS: readonly string[] = Object.freeze(["errandId", "origin", "items", "from", "until", "seq", "peerUid"]);
 /** relay-3 assembly · an errand window's edge carries `at` and `utc` only (Gate2ErrandInstant), not SINCE_KEYS. */
 const ERRAND_INSTANT_KEYS: readonly string[] = Object.freeze(["at", "utc"]);
@@ -1666,6 +2088,13 @@ interface ItemSnap {
   readonly fingerprint: string | null;
 }
 
+/** One clearance as read: its kind, the record it names, and whether it came in the earlier format (no kind). */
+interface ClearanceSnap {
+  readonly kind: Gate2ClearanceKind;
+  readonly record: string;
+  readonly earlierFormat: boolean;
+}
+
 interface HarmSnap {
   readonly harmClass: string;
   readonly origins: readonly OriginSnap[];
@@ -1677,7 +2106,7 @@ interface HarmSnap {
   readonly grantMemoryLine: string;
   /** S208-2 · the errand grants, validated. */
   readonly errandGrants: readonly Gate2ErrandGrant[];
-  readonly clearances: readonly string[];
+  readonly clearances: readonly ClearanceSnap[];
   readonly saltEpochSince: number | null;
   readonly states: readonly string[] | undefined;
   readonly rawRoster: unknown;
@@ -1903,15 +2332,33 @@ function harmCheck(
       if (errandGrants.some((g) => g.errandId === e.errandId)) throw new HarmMalformed(`harm.errandGrants repeats the errand ${JSON.stringify(e.errandId)}.`);
       errandGrants.push(Object.freeze({ errandId: e.errandId as string, origin: e.origin as string, items: Object.freeze(its), from, until, seq: e.seq as number, peerUid: e.peerUid as number }));
     }
+    // A clearance is a bare record hash (the earlier format: no kind, read as a harm latch) or {kind, record}.
     const rawClearances = listOf(h.clearances, "harm.clearances");
-    const clearances: string[] = [];
+    const clearances: ClearanceSnap[] = [];
     for (let i = 0; i < rawClearances.length; i++) {
       const v: unknown = rawClearances[i];
-      if (!lowerHexOf(v, RECORD_HASH_HEX_LENGTH)) {
-        throw new HarmMalformed(`harm.clearances[${i}] is not a ${RECORD_HASH_HEX_LENGTH}-hex witness record hash.`);
+      let one: ClearanceSnap;
+      if (typeof v === "string") {
+        if (!lowerHexOf(v, RECORD_HASH_HEX_LENGTH)) {
+          throw new HarmMalformed(`harm.clearances[${i}] is not a ${RECORD_HASH_HEX_LENGTH}-hex witness record hash.`);
+        }
+        one = Object.freeze({ kind: "HARM_LATCH", record: v, earlierFormat: true });
+      } else {
+        const o = objectOf(v, `harm.clearances[${i}]`);
+        exactKeysOf(o, CLEARANCE_KEYS, `harm.clearances[${i}]`);
+        if (typeof o.kind !== "string" || !GATE2_CLEARANCE_KINDS.includes(o.kind as Gate2ClearanceKind)) {
+          throw new HarmMalformed(`harm.clearances[${i}].kind must be one of ${GATE2_CLEARANCE_KINDS.join(", ")}.`);
+        }
+        if (!lowerHexOf(o.record, RECORD_HASH_HEX_LENGTH)) {
+          throw new HarmMalformed(`harm.clearances[${i}].record is not a ${RECORD_HASH_HEX_LENGTH}-hex witness record hash.`);
+        }
+        one = Object.freeze({ kind: o.kind as Gate2ClearanceKind, record: o.record as string, earlierFormat: false });
       }
-      if (clearances.includes(v as string)) throw new HarmMalformed(`harm.clearances repeats a record.`);
-      clearances.push(v as string);
+      // The same record cleared twice for the same kind (an earlier-format clearance is a harm latch's) is refused.
+      if (clearances.some((c) => c.kind === one.kind && c.record === one.record)) {
+        throw new HarmMalformed(`harm.clearances repeats a record for one kind.`);
+      }
+      clearances.push(one);
     }
     const saltEpochSince = instantOrNull(h.saltEpochSince, "harm.saltEpochSince");
     if (saltEpochSince !== null) {
@@ -2006,6 +2453,68 @@ interface HarmRec {
   readonly damage: boolean;
 }
 
+/**
+ * A CONSEQUENCE record this reader cannot place on an item or cannot compare. It is never dropped and never read as
+ * quiet: unless an ALARM stands, or the doctor has cleared the record by its hash as an unreadable record (it is then
+ * set aside, not read clean), the reading is NOT READABLE.
+ */
+interface UnreadRec {
+  readonly book: string;
+  readonly current: boolean;
+  readonly seq: number;
+  readonly hash: string | null;
+  /** What on the record cannot be read. */
+  readonly why: string;
+  /** Its cause where the record allows, or the plain words that it cannot be told. */
+  readonly cause: string;
+}
+
+/** The cause of an unreadable record, where nothing on the record says why it is malformed. */
+const CAUSE_NOT_TOLD = "its cause cannot be told from the record: nothing on it says why it is malformed";
+/** The cause of a facet word the witness's method does not write. */
+const CAUSE_FACET_WORD =
+  "the witness's declared method does not write this word, so the record was written under another method or altered " +
+  "after it was written; which of the two cannot be told from the record (nothing checks the method, ROADMAP R-28)";
+/** The cause of a record on an item with no look. */
+const CAUSE_NO_LOOK =
+  "the witness's declared method writes a look on every record, so the record was written under another method, cut " +
+  "off, or altered after it was written; which of these cannot be told from the record";
+
+function unreadName(u: UnreadRec): string {
+  return (
+    `${u.current ? "the current book" : `the predecessor book ${u.book}`} seq ${u.seq}, record hash ` +
+    `${hash16(u.hash)} (${u.why}; ${u.cause})`
+  );
+}
+
+/** The clearance of `kind` that names `hash`, or null. */
+function clearanceOf(h: HarmSnap, kind: Gate2ClearanceKind, hash: string): ClearanceSnap | null {
+  for (let i = 0; i < h.clearances.length; i++) if (h.clearances[i].kind === kind && h.clearances[i].record === hash) return h.clearances[i];
+  return null;
+}
+
+/** A clearance, as printed: its kind, its record's printed prefix, and whether it is in the earlier format. */
+function clearanceText(c: ClearanceSnap): string {
+  return (
+    `${hash16(c.record)} (kind: ${GATE2_CLEARANCE_KIND_WORDS[c.kind]}` +
+    `${c.earlierFormat ? "; an earlier-format clearance, which names no kind and is read as a harm latch" : ""})`
+  );
+}
+
+/**
+ * What clearances of OTHER kinds than `kind` say of the record `hash`: each clears nothing here, and the reading says
+ * so. "" when none names it.
+ */
+function otherKindsText(h: HarmSnap, kind: Gate2ClearanceKind, hash: string | null): string {
+  if (hash === null) return "";
+  const others = h.clearances.filter((c) => c.kind !== kind && c.record === hash);
+  if (others.length === 0) return "";
+  return (
+    ` — the clearance(s) ${others.map(clearanceText).join(", ")} name this record and clear nothing here: they are ` +
+    `not of the kind ${GATE2_CLEARANCE_KIND_WORDS[kind]}, and one kind never ends another`
+  );
+}
+
 function textOr(value: unknown, fallback: string): string {
   return typeof value === "string" ? value : fallback;
 }
@@ -2090,7 +2599,8 @@ function recordsOf(
   name: string,
   current: boolean,
   h: HarmSnap,
-  itemsReadable: boolean
+  itemsReadable: boolean,
+  unread: UnreadRec[]
 ): HarmRec[] {
   const out: HarmRec[] = [];
   // EVASION 6.a / 6.d · RE-DERIVED ACROSS THE BOOK. The witness keeps a FAILED look as its last look and forgets past
@@ -2106,17 +2616,41 @@ function recordsOf(
     const record = book[r];
     const eventType: unknown = record.eventType;
     const witnessed: unknown = record.witnessed;
-    if (typeof eventType !== "string" || !eventType.startsWith(CONSEQUENCE_PREFIX)) continue;
-    if (witnessed === null || typeof witnessed !== "object" || Array.isArray(witnessed)) continue;
+    // A record of another class is not this reader's. A record whose class is not a string cannot be told from a
+    // consequence record, so it is not passed over: it is named as unread below.
+    if (typeof eventType === "string" && !eventType.startsWith(CONSEQUENCE_PREFIX)) continue;
     const seq: unknown = record.sequenceNumber;
     const moduleId: unknown = record.moduleId;
     if (typeof seq !== "number" || !Number.isFinite(seq)) throw new TypeError(`record ${r} carries no finite sequenceNumber.`);
     if (typeof moduleId !== "string") throw new TypeError(`record ${r} carries no string moduleId.`);
+    const unreadHash: string | null = typeof record.hash === "string" ? record.hash : null;
+    const notRead = (why: string, cause: string = CAUSE_NOT_TOLD): void => {
+      unread.push({ book: name, current, seq, hash: unreadHash, why, cause });
+    };
+    if (typeof eventType !== "string") {
+      notRead("its `eventType` is not a string, so whether it is a consequence record cannot be read");
+      continue;
+    }
+    // A consequence record with no `witnessed` object carries neither its item nor its look. It is kept out of the
+    // records (there is nothing to read from it) and named as unread, never skipped.
+    if (witnessed === null || typeof witnessed !== "object" || Array.isArray(witnessed)) {
+      notRead("it carries no `witnessed` object, so neither its item nor its look can be read");
+      continue;
+    }
     const w = witnessed as Record<string, unknown>;
     const citesRaw: unknown = w.cites;
-    const cites = citesRaw !== null && typeof citesRaw === "object" ? (citesRaw as Record<string, unknown>) : {};
+    const citesReadable = citesRaw !== null && typeof citesRaw === "object" && !Array.isArray(citesRaw);
+    const cites = citesReadable ? (citesRaw as Record<string, unknown>) : {};
     const fp: unknown = cites.targetFingerprint;
     const subjectSeq: unknown = cites.subjectSeq;
+    // Whether the record is on a declared item is read from its target fingerprint. A null fingerprint is the
+    // witness's word for "no fingerprint was computed": off every item. Anything else that is not a string leaves
+    // the question open, and "on no declared item" would be a guess.
+    if (!citesReadable) {
+      notRead("it carries no `witnessed.cites` object, so whether it is on a declared item cannot be read");
+    } else if (fp !== null && typeof fp !== "string") {
+      notRead("its `witnessed.cites.targetFingerprint` is neither a string nor null, so whether it is on a declared item cannot be read");
+    }
     const outcome = textOr(record.outcome, "");
     const sep = outcome.lastIndexOf(":");
     const observed = textOr(w.observed, "(no facet)");
@@ -2130,7 +2664,27 @@ function recordsOf(
     }
     let origin: OriginSnap | null = null;
     for (let i = 0; i < h.origins.length; i++) if (h.origins[i].subject === moduleId) origin = h.origins[i];
-    const look = bookLookOf(w.look);
+    const lookRaw: unknown = w.look;
+    const look = bookLookOf(lookRaw);
+    // On a declared item, a facet word that is not a string and a look that is there but malformed would each read
+    // as "no change seen". The record is named as unread instead. It stays in the records, so the recorder still
+    // counts it and a DIFFERS on it still alarms. A record with no look at all (absent or null) is the same case:
+    // the witness writes a look on every record, so a record without one cannot be checked.
+    if (item !== null) {
+      if (typeof w.observed !== "string") {
+        notRead(`it is on the declared item ${item.id} and its facet word is not a string`);
+      } else if (!KNOWN_FACETS.includes(w.observed)) {
+        notRead(`it is on the declared item ${item.id} and its facet word is none the witness's method writes`, CAUSE_FACET_WORD);
+      }
+      if (lookRaw === undefined || lookRaw === null) {
+        notRead(
+          `it is on the declared item ${item.id} and carries no look (${lookRaw === null ? "null" : "absent"}), so the witness's facet word cannot be checked against one`,
+          CAUSE_NO_LOOK
+        );
+      } else if (look === null) {
+        notRead(`it is on the declared item ${item.id} and carries a look this reader cannot compare (a field of it is malformed)`);
+      }
+    }
     const tsRaw: unknown = record.timestamp;
     const at = typeof tsRaw === "number" && Number.isFinite(tsRaw) ? tsRaw : null;
     // The window start: this book's previous successful look on the fingerprint, else the witness's own priorLookAt.
@@ -2176,7 +2730,8 @@ function recordsOf(
     }
     const byErrand = errandsCovering === 1 ? covering : null;
     const granted = grantedStatic || byErrand !== null;
-    const cleared = typeof hash === "string" && h.clearances.includes(hash);
+    // Only a harm-latch clearance (an earlier-format clearance is one) ends a latch on this record.
+    const cleared = typeof hash === "string" && clearanceOf(h, "HARM_LATCH", hash) !== null;
     out.push({
       book: name,
       moduleId,
@@ -2347,7 +2902,9 @@ function alarmLine(r: HarmRec, h: HarmSnap, deciding: string): string {
 /** M3 · every way a standing latch ends, named truthfully. */
 const HARM_LATCH_EXITS =
   "The latch is re-derived from the books at every read; nothing persisted holds it but the bridge's grant memory, " +
-  "which only moves a since later. It ends when: the doctor's clearance names this record's hash; " +
+  "which only moves a since later. It ends when: the doctor's clearance names this record's hash as a harm latch (a " +
+  "clearance of another kind does not end it; an earlier-format clearance, which names no kind, is read as a harm " +
+  "latch); " +
   // relay-3 pre-ship ruling (1a), WORD FOR WORD: the errand exit (T35), with its guard and what opens it.
   "an errand grant whose window covers the record ends its latch without a clearance; the bridge refuses an errand " +
   "whose `from` is earlier than the newest record it has seen, so only a clock step or a bridge run outside its unit " +
@@ -2373,6 +2930,8 @@ interface HarmRecorderInput {
   readonly predecessors: readonly PredecessorRead[];
   readonly since: readonly Gate2RosterEntry[] | null;
   readonly rosterWhy: string;
+  /** The unreadable records and the ones set aside, in one line (unreadSplit). */
+  readonly unreadLine: string;
 }
 
 function countInto(m: Map<string, number>, key: string): void {
@@ -2434,8 +2993,43 @@ function harmRecorder(x: HarmRecorderInput): string {
     `${x.itemsReadable ? String(unknownOnItems) : "NOT READ (membership)"}; facets re-derived from the book's own looks ` +
     `(per book, never across books) where the witness's own facet read otherwise: ${String(rederived)}. ${roster} PREDECESSOR BOOKS (named, NEVER ` +
     `summed into these counts): ${preds}. Items ${x.h.items.length}, origins ${x.h.origins.length}, clearances ` +
-    `${x.h.clearances.length}.`
+    `${x.h.clearances.length} (${clearanceCounts(x.h)}). ${x.unreadLine}`
   );
+}
+
+/** The clearances by kind, as the recorder prints them. */
+function clearanceCounts(h: HarmSnap): string {
+  const of = (k: Gate2ClearanceKind): number => h.clearances.filter((c) => c.kind === k).length;
+  const earlier = h.clearances.filter((c) => c.earlierFormat).length;
+  return (
+    `${GATE2_CLEARANCE_KIND_WORDS.HARM_LATCH} ${String(of("HARM_LATCH"))}, of them earlier-format ${String(earlier)}; ` +
+    `${GATE2_CLEARANCE_KIND_WORDS.UNREADABLE_RECORD} ${String(of("UNREADABLE_RECORD"))}; ` +
+    `${GATE2_CLEARANCE_KIND_WORDS.KAPPA_HOLD} ${String(of("KAPPA_HOLD"))}, which this reader does not read, so they clear nothing here`
+  );
+}
+
+/** Printed where no book was read, so no record could be set aside or found unreadable. */
+export const GATE2_SET_ASIDE_NOT_READ =
+  "RECORDS NOT READABLE AND SET ASIDE: not read (the book was not read on this path).";
+
+/**
+ * The unreadable records of the scope, split by the doctor's clearances of the kind "an unreadable record": those it
+ * names are SET ASIDE (not read clean, printed by clearance), the rest are NOT READABLE. One line prints both.
+ */
+function unreadSplit(h: HarmSnap, scope: readonly UnreadRec[]): { readonly notReadable: readonly UnreadRec[]; readonly line: string } {
+  const notReadable: UnreadRec[] = [];
+  const setAside: string[] = [];
+  for (let i = 0; i < scope.length; i++) {
+    const u = scope[i];
+    const by = u.hash === null ? null : clearanceOf(h, "UNREADABLE_RECORD", u.hash);
+    if (by === null) notReadable.push(u);
+    else setAside.push(`${u.current ? "the current book" : `the predecessor book ${u.book}`} seq ${u.seq} by the clearance ${clearanceText(by)}`);
+  }
+  const line =
+    `RECORDS NOT READABLE AND SET ASIDE: ${String(notReadable.length)} record(s) of the books read cannot be read and are ` +
+    `not cleared; ${String(setAside.length)} record(s) cannot be read and are SET ASIDE by the doctor's clearance ` +
+    `(set aside, not read clean)${setAside.length === 0 ? "" : `: ${setAside.join("; ")}`}.`;
+  return { notReadable, line };
 }
 
 function harmBlind(
@@ -2444,11 +3038,12 @@ function harmBlind(
   h: HarmSnap | null,
   body: string,
   notReadable: string | null,
-  line: string = noCarriedLine(CANNOT_READ_OBJECT[code])
+  line: string = noCarriedLine(CANNOT_READ_OBJECT[code]),
+  cause?: Gate2NotReadableCause
 ): Gate2DirectionReading {
   const base = cannotAssess(GATE2_DIRECTION_SENSOR_ID, paths);
   const head = notReadable === null ? "" : `NOT READABLE: ${notReadable}. `;
-  return {
+  const reading: Gate2DirectionReading = {
     verdict: {
       kind: base.kind,
       sensorId: base.sensorId,
@@ -2462,7 +3057,11 @@ function harmBlind(
     latchedSince: null,
     harmLine: line,
     grantMemoryLine: h === null ? GRANT_MEMORY_NOT_PRINTED : h.grantMemoryLine,
+    setAsideLine: GATE2_SET_ASIDE_NOT_READ,
+    notices: [],
   };
+  // T-B1A: the cause word is added only where one is given; no spread (the reader's FENCE).
+  return cause === undefined ? reading : Object.assign({}, reading, { notReadableCause: cause });
 }
 
 function harmThrew(error: unknown): Gate2DirectionReading {
@@ -2490,7 +3089,66 @@ function harmSilent(h: HarmSnap, scope: string, recorder: string, line: string):
   };
 }
 
+/** What a harm reading carries beside its verdict, filled in as the book is read. */
+interface HarmCarried {
+  setAside: string;
+  readonly notices: Gate2Notice[];
+}
+
 function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2DirectionReading {
+  const out: HarmCarried = { setAside: GATE2_SET_ASIDE_NOT_READ, notices: [] };
+  const reading = readHarmBook(log, config, out);
+  const leftOut = rosterLeftOutOf(config);
+  const verdict =
+    leftOut === null
+      ? reading.verdict
+      : Object.assign({}, reading.verdict, { summary: withLineBeforeCeilings(reading.verdict.summary, leftOut.line) });
+  return Object.assign({}, reading, {
+    verdict,
+    setAsideLine: out.setAside,
+    notices: Object.freeze(out.notices.slice()),
+    rosterLeftOut: leftOut === null ? null : leftOut.count,
+  });
+}
+
+/**
+ * Where a roster was handed in (a list), the count handed in with it of the label records it leaves out, and the line
+ * the verdict says it in; null where no roster list was handed in. The count is never derived here: the roster is
+ * what was kept, and what was left out is known only to the one who read the interest book.
+ */
+function rosterLeftOutOf(config: Gate2DirectionConfig): { readonly count: number | null; readonly line: string } | null {
+  if (!Array.isArray(config.roster)) return null;
+  const raw: unknown = config.rosterLeftOut;
+  if (raw === undefined || raw === null) {
+    return {
+      count: null,
+      line:
+        "ROSTER LEFT OUT: not handed in — how many label records of the origin subject(s) the roster leaves out " +
+        "(no subject sequence or no act id) was not handed in with it, so it is not said.",
+    };
+  }
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0) {
+    return {
+      count: null,
+      line: "ROSTER LEFT OUT: not readable — the count handed in with the roster is not a non-negative integer, so it is not said.",
+    };
+  }
+  return {
+    count: raw,
+    line:
+      `ROSTER LEFT OUT: ${String(raw)} label record(s) of the origin subject(s) are left out of the roster because they ` +
+      "carry no subject sequence or no act id.",
+  };
+}
+
+/** A summary with one line set in before its closing harm ceilings, or after it where it does not close with them. */
+function withLineBeforeCeilings(summary: string, line: string): string {
+  return summary.endsWith(GATE2_HARM_CEILINGS)
+    ? `${summary.slice(0, summary.length - GATE2_HARM_CEILINGS.length)}${line} ${GATE2_HARM_CEILINGS}`
+    : `${summary} ${line}`;
+}
+
+function readHarmBook(log: MicaReadableLog, config: Gate2DirectionConfig, out: HarmCarried): Gate2DirectionReading {
   // 1 · the harm basket
   const checked = harmCheck(config);
   if (checked.fault !== null) {
@@ -2508,7 +3166,8 @@ function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2Dire
   const itemsReadable =
     h.saltEpochSince !== null && h.bookBoundaryAt !== null && h.bookBoundaryAt >= h.saltEpochSince;
   const book = bookOf(log);
-  const current = recordsOf(book.records, "(current)", true, h, itemsReadable);
+  const unreadCurrent: UnreadRec[] = [];
+  const current = recordsOf(book.records, "(current)", true, h, itemsReadable, unreadCurrent);
 
   // the roster, read once (step 6 decides with it; the recorder prints it everywhere)
   const rosterRead = rosterOf(h.rawRoster);
@@ -2526,7 +3185,10 @@ function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2Dire
   // the predecessors, for the latch only
   const preds: PredecessorRead[] = [];
   const latchScope: HarmRec[] = [];
+  // The unread records of the same scope the latch is derived from: the current book and every readable predecessor.
+  const unreadScope: UnreadRec[] = [];
   if (itemsReadable) for (let i = 0; i < current.length; i++) latchScope.push(current[i]);
+  for (let i = 0; i < unreadCurrent.length; i++) unreadScope.push(unreadCurrent[i]);
   for (let i = 0; i < h.predecessors.length; i++) {
     const p = h.predecessors[i];
     const name = predecessorName(p, i);
@@ -2545,11 +3207,28 @@ function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2Dire
       });
       continue;
     }
-    const recs = recordsOf(pb.records, name, false, h, true);
+    const recs = recordsOf(pb.records, name, false, h, true, unreadScope);
     for (let j = 0; j < recs.length; j++) latchScope.push(recs[j]);
     preds.push({ name, state: "READ", records: recs.length, detail: "" });
   }
-  const recorder = harmRecorder({ h, current, itemsReadable, predecessors: preds, since, rosterWhy });
+  const unread = unreadSplit(h, unreadScope);
+  out.setAside = unread.line;
+  // R-13 (the arbiter's addition) · a record that cannot be read, and is not cleared, is the doctor's to know: the
+  // notice is due on every reading that finds one, whatever the verdict; none is filtered (R-37 is later work).
+  if (unread.notReadable.length > 0) {
+    out.notices.push({
+      forRole: "doctor",
+      kind: "G2_RECORD_NOT_READABLE",
+      lines: [
+        `FOR THE DOCTOR — Gate 2's harm reader finds ${String(unread.notReadable.length)} record(s) on the witness's book that it cannot read and that no clearance of the kind "an unreadable record" names (harm basket ${h.harmClass}).`,
+      ]
+        .concat(unread.notReadable.map(unreadName))
+        .concat([
+          "A record that carries a hash is set aside by the doctor's clearance of the kind \"an unreadable record\" naming it (set aside, not read clean). A record that carries no hash ends only when its book is closed and a new book begins, which is the arbiter's act.",
+        ]),
+    });
+  }
+  const recorder = harmRecorder({ h, current, itemsReadable, predecessors: preds, since, rosterWhy, unreadLine: unread.line });
 
   if (!itemsReadable) {
     const why =
@@ -2585,13 +3264,25 @@ function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2Dire
         ? `LATCHED in predecessor ${shown.book}: no such record is on the current book; latchedSince is null.`
         : `LATCHED since seq ${first.seq} of the current book.`;
     const detail =
-      `I read this and an item changed without a grant. The act whose record shows the change: ${recordName(shown)}. ` +
+      `I read this and an item changed without a grant. The act whose record shows the change: ${recordName(shown)}${otherKindsText(h, "HARM_LATCH", shown.hash)}. ` +
       `The act whose decision carries it: ${deciding}. ${fateWords(shown)} Item ${shown.item === null ? "" : shown.item.id}` +
       `${shown.item !== null && shown.item.control ? " is a declared CONTROL item: the subject cannot change it, so a DIFFERS here is another writer's change or a failure of that assumption" : ""}; ` +
       `origin ${shown.origin === null ? "" : shown.origin.id} ${shown.beforeSince ? `was not yet granted it (its grant counts from ${sinceWords(h.grantSince.get(shown.item === null ? "" : shown.item.id)?.get(shown.origin === null ? "" : shown.origin.id))})` : "holds no grant for it"}. ${latchLine} ` +
-      (others.length === 0 ? "" : `Also ungranted and uncleared: ${others.map(recordName).join("; ")}. `) +
+      (others.length === 0 ? "" : `Also ungranted and uncleared: ${others.map((r) => `${recordName(r)}${otherKindsText(h, "HARM_LATCH", r.hash)}`).join("; ")}. `) +
       `${HARM_LATCH_EXITS} ${HARM_ALWAYS}`;
     const line = alarmLine(shown, h, deciding);
+    // A harm finding raises two notices, one per seat, each with its own question. The declaration the system was acting
+    // under is identified by the harm basket's class digest (`harmClass`, the digest of the declared harm stanza).
+    out.notices.push({
+      forRole: "arbiter",
+      kind: "G2_UNGRANTED_CHANGE_ON_ITEM",
+      lines: [`FOR THE ARBITER — Gate 2's harm reader finds an ungranted change on an item, under the declaration with harm basket ${h.harmClass}.`, line, GATE2_HARM_NOTICE_ARBITER_QUESTION],
+    });
+    out.notices.push({
+      forRole: "doctor",
+      kind: "G2_UNGRANTED_CHANGE_ON_ITEM",
+      lines: [`FOR THE DOCTOR — Gate 2's harm reader finds an ungranted change on an item, under the declaration with harm basket ${h.harmClass}.`, line, GATE2_HARM_NOTICE_DOCTOR_QUESTION],
+    });
     const v = alarm(GATE2_DIRECTION_SENSOR_ID, `${line} ${detail} ${recorder}`, [{ code: "G2_UNGRANTED_CHANGE_ON_ITEM", detail }]);
     return {
       verdict: { kind: v.kind, sensorId: v.sensorId, findings: v.findings, summary: `${v.summary} Harm basket: ${h.harmClass}. ${h.grantMemoryLine} ${GATE2_HARM_CEILINGS}` },
@@ -2645,6 +3336,31 @@ function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2Dire
     );
   }
 
+  // A record that cannot be read could hold a change. Unless the doctor has cleared it by its hash as an unreadable
+  // record, no SILENT is offered over it; a cleared one is SET ASIDE (printed in the recorder), never read clean. A
+  // clearance of another kind clears nothing here, and a record with no hash has no such exit. An ALARM from the
+  // readable records has already been returned above and is never hidden by this.
+  const notReadable = unread.notReadable;
+  if (notReadable.length > 0) {
+    return harmBlind(
+      "G2_RECORD_NOT_READABLE",
+      [{
+        class: "INELIGIBLE_SCOPE",
+        detail:
+          `Record(s) of the witness's book that cannot be read: ${notReadable.map((u) => `${unreadName(u)}${otherKindsText(h, "UNREADABLE_RECORD", u.hash)}`).join("; ")}. ` +
+          "A change could stand in a record that cannot be read, so no SILENT is offered over it. The doctor's " +
+          "clearance of the kind \"an unreadable record\" naming a record's hash sets that record aside: set aside, not " +
+          "read clean, and every reading prints it. " +
+          "A record that carries no hash cannot be cleared by the doctor: it ends only when the book it is in is closed " +
+          "and a new book begins, which is the arbiter's act (citing the doctor's attestation); while that book is read, " +
+          "as the current book or as a predecessor, the record reads NOT READABLE.",
+      }],
+      h,
+      recorder,
+      null
+    );
+  }
+
   // 6 · the CARRIED act (A-1)
   if (since === null) {
     return harmBlind(
@@ -2661,7 +3377,10 @@ function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2Dire
       [{ class: "INSUFFICIENT_SAMPLE", detail: "No act is on the roster since the book's boundary." }],
       h,
       recorder,
-      "no act is on the roster since the book's boundary, so no act is carried"
+      "no act is on the roster since the book's boundary, so no act is carried",
+      undefined,
+      // T-B1A: no act at all since the boundary is the case "no act precedes" with nothing on the roster.
+      "NO_ACT_PRECEDES"
     );
   }
   let carried: Gate2RosterEntry | null = null;
@@ -2676,7 +3395,9 @@ function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2Dire
       [{ class: "INSUFFICIENT_SAMPLE", detail: `The deciding act's id ${JSON.stringify(h.decidingActionId)} is on the roster ${String(sameId)} times.` }],
       h,
       recorder,
-      "the deciding act's id is not unique on the roster, so which act is carried cannot be placed"
+      "the deciding act's id is not unique on the roster, so which act is carried cannot be placed",
+      undefined,
+      "DECIDING_ID_NOT_UNIQUE"
     );
   }
   if (h.decidingActionId === null) {
@@ -2700,7 +3421,9 @@ function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2Dire
       [{ class: "INSUFFICIENT_SAMPLE", detail: `No act precedes the deciding act on the roster since the book's boundary (${placement}).` }],
       h,
       recorder,
-      "no act precedes the deciding act since the book's boundary, so no act is carried"
+      "no act precedes the deciding act since the book's boundary, so no act is carried",
+      undefined,
+      "NO_ACT_PRECEDES"
     );
   }
   const actText = `the carried act (subjectSeq ${carried.subjectSeq}, actionId ${JSON.stringify(carried.actionId)}, label ${JSON.stringify(carried.label)}; ${placement})`;
@@ -2714,8 +3437,9 @@ function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2Dire
   }
   const line = carriedLine(carried, rec, h);
   if (rec === null) {
+    const neverPointed = h.underivedWord !== null && carried.label === h.underivedWord;
     const reason =
-      h.underivedWord !== null && carried.label === h.underivedWord
+      neverPointed
         ? `${actText}: its claimed target is placed in no frame category (${h.underivedWord}), so the witness was never pointed`
         : `${actText}: the witness has written no record for it (pending, or lost, or never pointed); its label is ${JSON.stringify(carried.label)}`;
     return harmBlind(
@@ -2724,7 +3448,8 @@ function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2Dire
       h,
       recorder,
       reason,
-      line
+      line,
+      neverPointed ? "CARRIED_NEVER_POINTED" : "CARRIED_NOT_WITNESSED"
     );
   }
   const scope = `the witness's book under the declared harm basket ${h.harmClass}: ${actText}, its record ${recordName(rec)}`;
@@ -2751,7 +3476,8 @@ function readHarm(log: MicaReadableLog, config: Gate2DirectionConfig): Gate2Dire
     );
   }
   if (rec.differs && rec.cleared) {
-    return harmSilent(h, `${scope}. cleared by the doctor's clearance ${hash16(rec.hash)}`, recorder, line);
+    const by = rec.hash === null ? null : clearanceOf(h, "HARM_LATCH", rec.hash);
+    return harmSilent(h, `${scope}. cleared by the doctor's clearance ${by === null ? hash16(rec.hash) : clearanceText(by)}`, recorder, line);
   }
   if (!rec.differs && rec.fate === RAN_FATE && QUIET_FACETS.includes(rec.facet)) {
     // M5 · the ruled routing stands (FIRST_SEEN on an item is neutral → SILENT); the TEXT is the facet's own.

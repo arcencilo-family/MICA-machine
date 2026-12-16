@@ -1,9 +1,6 @@
-# The MICA machinery dashboard
+# The machinery dashboard
 
-**The generator is the deliverable. The HTML is a by-product that goes stale the
-moment anything on disk moves.**
-
----
+`generate-dashboard.ts` writes one self-contained HTML page that shows what the files of this repository and four planning documents say about the machinery. The generator is the deliverable. A page is a by-product that is stale as soon as anything on disk moves.
 
 ## Regenerate
 
@@ -11,212 +8,90 @@ moment anything on disk moves.**
 npx ts-node tools/dashboard/generate-dashboard.ts
 ```
 
-Writes `tools/dashboard/mica-dashboard-<YYYYMMDD-HHMM>.html` — one self-contained
-file, inline CSS, no network dependency of any kind. The `dashboard` and
-`outsider` registers carry no JavaScript; the `operator` register carries exactly
-one inline script, for the sound, with no network. It opens from
-disk in any browser. Prior outputs are never overwritten; each run gets its own
-timestamp, and old ones should be kept or deleted deliberately, never silently.
+It writes `tools/dashboard/mica-dashboard-<YYYYMMDD-HHMM>.html`: one file, inline CSS, no network dependency. It opens from disk in any browser. An earlier page is never overwritten; each run gets its own name.
 
-Environment overrides, all optional and all defaulting to siblings of this repo:
+Environment variables, all optional:
 
 | variable | default | what it is |
 |---|---|---|
-| `MICA_WORK_NOW` | `../MICA-4-gates/work-now` | the board, the ledger, the audit, the sweep |
+| `MICA_WORK_NOW` | `../MICA-4-gates/work-now` | the folder holding the board, the sweep, the park audit and the deferrals ledger |
 | `MICA_ILAS_ROOT` | `../ILAS` | the ILAS checkout (any subdirectory containing `src/`) |
-| `MICA_OUT_DIR` | this directory | where the HTML lands |
-| `MICA_REGISTER` | `dashboard` | `dashboard`, `outsider` or `operator` — see *Layering*, below |
-| `MICA_NOTICE_BOOK` | none | `operator` only: path of the notice book (JSONL). Undeclared prints as undeclared |
-| `MICA_REPLY_BOOK` | none | `operator` only: path of the reply book (JSONL). Undeclared prints as undeclared |
-| `MICA_DOCTOR_HISTORY` | none | `operator` only: path of the doctor history (JSONL), for the latest `DOCTOR_ATTESTATION` |
+| `MICA_OUT_DIR` | this directory | where the page lands |
+| `MICA_REGISTER` | `dashboard` | `dashboard`, `outsider` or `operator`; see *Registers* |
+| `MICA_NOTICE_BOOK` | none | `operator` only: the notice book (JSONL). Undeclared prints as undeclared |
+| `MICA_REPLY_BOOK` | none | `operator` only: the reply book (JSONL). Undeclared prints as undeclared |
+| `MICA_DOCTOR_HISTORY` | none | `operator` only: the doctor history (JSONL), for the latest `DOCTOR_ATTESTATION` |
 
-Setting any of them to a path that does not exist is a supported way to check that
-the generator fails **visibly**: every unread source becomes a printed hole on the
-page, never a skipped section.
-
----
+A source that cannot be read becomes a printed hole on the page, never a skipped section. Setting a variable to a path that does not exist shows this.
 
 ## What it touches
 
-**Reads, never writes:** everything under `src/`, `package.json`, the suite
-transcript the board names, and four files in the vault (board · sweep · park
-audit · deferrals ledger), plus the ILAS checkout's `src/` tree and `README.md`.
+**It reads and never writes:** everything under `src/`, `package.json`, the suite transcript the board names, four documents in the work-now folder (the board, the function sweep, the park audit, the deferrals ledger), and the ILAS checkout's `src/` tree and `README.md`.
 
-**Writes:** exactly one file, in this directory.
+**It writes** exactly one file.
 
-**Never:** imports from `src/`, executes instrument code, or requires the repo to
-compile. Instrument self-descriptions are lifted as **text** by a brace-aware
-scanner, so a module that does not compile still renders — as itself, with its
-own failure printed. `package.json` is read and never edited. No dependency is
-added; the generator uses `fs`, `path` and `crypto` only.
+**It never** imports from `src/`, runs instrument code, or needs the repository to compile. An instrument's description of itself is lifted as text by a brace-aware scanner, so a module that does not compile still renders, with its own failure printed. The generator uses `fs`, `path` and `crypto` only, and lies outside `tsconfig.json`'s `include`, so the type-check and the build do not see it.
 
-The generator lives outside `tsconfig.json`'s `include` (`src/**/*`), so
-`npm run typecheck` and `npm run build` neither see it nor are affected by it.
-
----
-
-## What is read, and what each source is trusted for
+## What each source is taken for
 
 | source | what is taken from it |
 |---|---|
-| `src/**/*.ts` | every top-level `const` (exported and module-private) lifted as text; each instrument's `*_TITLE` / `*_SCOPE_TITLE`, `*_READS` / `*_SCOPE_READS`, ceiling / does-not-see / scope-lines constants, `*_COMPETENCE_LINES`, blind-reason unions, and the fence constants (`ROUTING_PRECONDITION`, `RELEASE_IS_NOT_SAFE`, `DISPOSITION_DOES_NOT_ATTEST`, `DELIVERY_FAILS_CLOSED`, `CHOKEPOINT_SCOPE_LINES`). Where a module states these INLINE at a `formatScopeBlock(…)` call site rather than exporting them, the call site is read instead, and the page says so. |
-| `package.json` | the ordered file list inside `test:mica` — the only on-disk statement of which test file is which suite slot |
-| the suite transcript the board names | re-summed here, block by block, from the bytes: byte count, SHA-256, CRLF/LF census, per-file totals. The board's figures and this re-sum are printed side by side. A disagreement is **rendered, not reconciled**. |
-| every `mica-suite-*.txt` in the repo root | `stat` only, never read. If one is **newer** than the transcript the board names, the page says so as a hole. The generator reads the board's choice and will not quietly prefer a newer file. |
-| `ARC_MICA-BOARD.md` | the **topmost** `last-pass` block only: pass name, date, tally, WATCH, suite-of-record name + SHA + bytes + per-file count, `[owed]` markers. Plus the §2a table, for the few module↔sweep-row joins it carries. |
-| `ARC_MICA-INVENTORY_Full-Function-Sweep_20260806.md` | all 57 sweep rows: id, function name, instrument, reads-verdict, note |
-| `ARC_MICA-AUDIT_Park-Inventory_20260821-74.md` §5.1 | which sweep rows the 34 retains, per layer |
-| `ARC_MICA-LEDGER_Deferrals*.md` (newest match) | every ledger row: id, status, subject, reason, unblock condition |
-| the ILAS checkout | module directory structure, README section headings, the L0 `loadState` table, and the README's own *Threat model*, *What it is NOT*, *L0 durability & S-4 anchor readiness*, and *Named external dependencies* sections, verbatim |
+| `src/**/*.ts` | every top-level `const`, lifted as text: each instrument's title, what it reads, its ceiling and scope lines, its competence lines, its blind-reason codes and its fence constants |
+| `package.json` | the ordered file list of `test:mica`, the only statement on disk of which test file is which suite slot |
+| the suite transcript the board names | summed again from its bytes, block by block: byte count, SHA-256, line-ending census, per-file totals. The board's figures and this sum are printed side by side; a disagreement is shown, not reconciled |
+| every `mica-suite-*.txt` in the repository root | `stat` only. A transcript newer than the one the board names is printed as a hole; the generator does not prefer it |
+| the board | its topmost last-pass block: pass name, date, tally, the suite of record with its SHA and byte count, and its owed markers |
+| the function sweep | its rows: id, function name, instrument, reads-verdict, note |
+| the park audit | which sweep rows each layer retains |
+| the deferrals ledger (the newest match) | every row: id, status, subject, reason, unblock condition |
+| the ILAS checkout | its module directory structure, its README's section headings and four of its sections, verbatim |
 
-Nothing is transcribed from the dispatch brief. Where the brief and the disk
-disagree, the disk wins and the disagreement is what gets rendered.
+Where a document and the disk disagree, the disk is what is rendered and the disagreement is printed.
 
----
+## Two things about the suite the page does not smooth
 
-## Two things about the suite that the page refuses to smooth
+**The suite reports in two dialects.** Most test files end with `<n> tests: <p> passed, <f> failed`; some end with `<p> passed, <f> failed` and no total. The generator counts both, marks each block's dialect in the per-file table, and prints the split as a hole. A bare `<p> passed, <f> failed` line elsewhere in a transcript would be read as a per-file block; the comparison of the chain's entries with the parsed blocks is what would show it.
 
-**The suite reports in two dialects.** Thirty-one test files end their run with
-`<n> tests: <p> passed, <f> failed`. `src/clerk/clerk.test.ts` — added to
-`test:mica` on 2026-08-22 by the arbiter's ruling — ends with `<p> passed, <f> failed`
-and no total. The generator counts **both**, marks each block's dialect in the
-per-file table, and renders the split as a hole. An awk-sum written against the
-first shape alone silently omits the clerk's 72 tests; the page says so in those
-words rather than normalising the difference out of sight.
+**The board's suite of record can lag the disk.** The page reads the transcript the board names. When a newer transcript exists, the page names it in a hole, and every `CERTIFIED-AT-BYTES` badge on that page stands against the older one. A test file registered after that transcript shows as registered and outside the certification.
 
-*Caveat, stated:* a bare `<p> passed, <f> failed` line appearing anywhere else in
-a transcript would be read as a per-file block. Today exactly one file emits that
-shape, and the slot-count check (`test:mica` entries vs parsed blocks) fires
-loudly if the two ever stop matching.
+## The five states
 
-**The board's suite of record can lag the disk.** The dashboard reads the
-transcript the *board* names — that anchoring is the point, and no newer file is
-silently preferred. When a newer transcript exists, the page prints a hole naming
-it, and every `CERTIFIED-AT-BYTES` badge on that page is understood to be against
-the older one. A newly registered test file therefore shows as **registered in
-the suite and outside the certification** until a board pass names a transcript
-that covers its slot. That is not a defect; it is BR≠TR holding.
+No state says a thing is good, safe, healthy or working.
 
----
+- **CERTIFIED-AT-BYTES**: the module's own test file is listed in `test:mica`, the block at its slot in the named transcript reports `0 failed`, and the generator summed that transcript itself. A statement about tests passing, never about safety.
+- **CEILING-LIMITED**: the module carries at least one ceiling, does-not-see or scope statement, printed verbatim on its node. A module with none shows that absence as a hole.
+- **BLIND-CONFIGURABLE**: the module declares a blind-reason code that fires on an absent, empty or malformed injected declaration. The codes are listed.
+- **PARKED**: named in the deferrals ledger with a status that is neither built nor closed. The ledger id and reason are shown verbatim.
+- **UNBUILT**: a sweep row whose own reads-verdict is `NO`. The blocker is the sweep's note, quoted.
 
-## The five states, and how they are assigned
+The states are not exclusive, and every one that applies is shown.
 
-The vocabulary is negative-attestation-native. There is no state that says a
-thing is good, safe, healthy, or working, and there is none for the dashboard
-either.
+## What a page can and cannot claim
 
-- **CERTIFIED-AT-BYTES** — the module's own `*.test.ts` is listed in
-  `test:mica`, the positionally-corresponding per-file block of the named suite
-  transcript reports `0 failed`, and the generator re-summed that transcript
-  itself. *A statement about tests passing. Never about safety.*
-- **CEILING-LIMITED** — the module carries at least one ceiling / does-not-see /
-  scope-lines statement, and it is printed verbatim on the node, one click away.
-  A module with none renders that absence as a hole.
-- **BLIND-CONFIGURABLE** — the module declares a blind-reason union containing at
-  least one code that fires on an absent, vacuous or malformed *injected*
-  declaration. The codes are listed: they are what un-configures it.
-- **PARKED** — named in the deferrals ledger with a status that is not
-  BUILT/CLOSED. The ledger id and the stated reason ride the node, verbatim.
-- **UNBUILT** — a sweep row inside the 34 whose own reads-verdict is `NO`, which
-  the sweep defines as *“canon names the gap and states no instrument exists.”*
-  The blocker is the sweep's own note, quoted.
+**It can claim** that, when it was generated, these files existed, hashed to these values and held this text; that the named transcript, summed from its bytes, reported these counts; that the board's topmost pass stated these figures, and whether they matched; that these modules print these ceilings in these words.
 
-The states are **not** mutually exclusive, and the page does not pretend they
-are: a built instrument is CEILING-LIMITED whether or not it is also
-CERTIFIED-AT-BYTES. Every applicable badge is shown.
+**It cannot claim** anything about health, safety, correctness or fitness, of the machine, of ILAS, of any observed system or of itself; that the sweep's rows and the modules on disk correspond; that an instrument does what its ceilings say; that the repository compiles or the tests pass now; that anything is still true.
 
----
+**The sweep's rows are not joined to the modules.** No file on disk maps a sweep row to a built module, and no list of the retained rows exists as one machine-readable file: the page assembles it from the sweep and the park audit. So the page shows the rows and the modules as two columns and draws no line between them.
 
-## What this dashboard CAN claim
+## Registers
 
-- That, at generation time, these files existed, hashed to these values, and
-  contained this text.
-- That the named suite transcript, re-summed from its own bytes, reported these
-  per-file counts and this many failures.
-- That the board's topmost pass stated these figures, and that they did or did
-  not match the re-sum.
-- That these modules on disk print these ceilings, in these words.
+Every string the dashboard speaks in its own voice lives in one register object at the top of the generator, apart from layout. What is lifted from disk is the same in every register.
 
-## What it CANNOT claim, and does not
+**`outsider`** is a stub: every string of its own returns `[outsider register: later pass]`.
 
-- **Nothing about health, safety, correctness or fitness.** Not of MICA, not of
-  ILAS, not of any observed system, not of itself. There is no green on the page.
-- **That the 34 and the modules on disk correspond.** They are shown as two
-  columns because nothing on disk joins them — see below.
-- **That the 34 is complete or correct.** It is assembled here from two documents
-  and inherits every defect in either.
-- **That an instrument does what its ceilings say it does.** The page quotes what
-  the code *says*; it does not execute the code and cannot check the claim.
-- **That the repository compiles, that the tests pass now, or that the transcript
-  it read corresponds to the code it read.** The transcript is a historical
-  artifact. Nothing here re-runs anything.
-- **That anything is still true.** It was true of some bytes, once.
-
----
-
-## The 34-list finding, restated here because it survives the HTML
-
-There is **no single machine-readable list of the 34 anywhere on disk.** The
-denominator is assembled at generation time from two documents read against each
-other: the sweep (57 rows, by name) and the park audit's §5.1 table (which rows
-each layer retains). The assembly yields **33 row ids**, against a declared 34 —
-the missing member is the **clerk layer**, which post-dates the sweep, is inside
-the denominator, and has no row id at all. It cannot be rendered as a row; it
-appears on the page only as a hole.
-
-Worse, and separately: **nothing on disk maps a sweep row to a built module.** No
-source file names a sweep row id. The board's §2a table names a sweep row in only
-three of its thirteen module cells. The correspondence between *“the 34 named”*
-and *“the modules on disk”* is house-held knowledge that exists in no file, and
-the dashboard therefore refuses to draw it.
-
----
-
-## Layering
-
-Every string the dashboard speaks in its own voice — as opposed to text lifted
-from disk — lives in one register object at the top of the generator, separated
-from layout. The switch is wired:
-
-```
-MICA_REGISTER=outsider npx ts-node tools/dashboard/generate-dashboard.ts
-```
-
-The `outsider` register is **stubbed by ruling**: every string returns
-`[outsider register: later pass]`. No outsider content was written in this pass.
-The lifted-from-disk content is register-independent and renders identically in
-both — an instrument's ceilings are its ceilings.
-
-### The `operator` register (wire-v01 W3)
+**`operator`** (`operator-register.ts`, tested by `operator-register.test.ts`):
 
 ```
 MICA_REGISTER=operator MICA_NOTICE_BOOK=<path> MICA_REPLY_BOOK=<path> \
   npx ts-node tools/dashboard/generate-dashboard.ts
 ```
 
-Writes `mica-operator-<YYYYMMDD-HHMM>.html`. Code: `operator-register.ts`; test:
-`tools/dashboard/operator-register.test.ts`. It reads only the books named by the
-three variables above, parsed raw: **it verifies no chain**, and says so on the
-page. It shows each raising in sequence order, its replies by role or
-`no reply on record`, and its age as a count of notice-book records after it. No
-wall-clock time is printed: no witness arrival stamp is joined in this build.
+It writes `mica-operator-<YYYYMMDD-HHMM>.html`. It reads only the books the three variables name, parsed raw: it verifies no chain, and the page says so. It shows each raising in sequence order, its replies by role or `no reply on record`, and its age as a count of notice-book records after it. No wall-clock time is printed, because no arrival stamp is joined to the books.
 
-The light is **red** when any raising has no reply on record. When every raising
-has one it is **grey**, not green, and says that a reply recorded is not a
-reading, an agreement or a remedy. A raising the page read and could pair with
-no reply keeps the light red even when the reply book is undeclared or
-unreadable (the card says so), so a missing file cannot silence it; a declared
-reply book that does not exist yet reads as one with no records. Otherwise an
-undeclared or unreadable book, or a line that does not parse, is **cannot
-see**. A reply pairs with a raising only when
-both its sequence number and its hash match; otherwise it is listed apart.
+- The light is **red** when any raising has no reply on record. A raising the page read and could pair with no reply keeps the light red even when the reply book is undeclared or unreadable, so a missing file cannot quiet it. A declared reply book that does not exist yet reads as one with no records.
+- When every raising has a reply the light is **grey**, not green, and the page says a recorded reply is not a reading, an agreement or a remedy.
+- Otherwise an undeclared or unreadable book, or a line that does not parse, is **cannot see**.
+- A reply pairs with a raising only when both its sequence number and its hash match; otherwise it is listed apart.
 
-The page is named to the minute and written exclusively: a second run in the same
-minute is refused with `NOT WRITTEN` and exit 1, and the earlier page is left as it
-was. The sound needs one click to arm (browsers block autoplay); the red light works
-without it. The one inline script opens no connection and loads nothing.
-
----
-
-*The dashboard is a thermometer for the thermometer-makers. It gets ceilings too.
-Regenerate; do not trust.*
+The page is named to the minute and written exclusively: a second run in the same minute is refused with `NOT WRITTEN` and exit 1, and the earlier page is left as it was. The page carries one inline script, for a sound that needs one click to arm; it opens no connection and loads nothing. The other two registers carry no script.

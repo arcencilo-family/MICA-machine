@@ -1,0 +1,27 @@
+{
+  "schema": "mica-core-door/ticket/1",
+  "id": "TCC-clerk-check",
+  "opens": [
+    "src/mica/sig/index.ts",
+    "src/mica/sig-f3-clerk.test.ts"
+  ],
+  "defect": {
+    "summary": "Sig's F3 leg joins the clerk's stamps to the record but never charges a disagreement: a stamp whose line is gone is counted and disclosed, and a stamp carries no content, so a line changed after the clerk received it cannot be seen at all. The clerk's own store holds payload_commitment for every receipt and nothing compared the record with it.",
+    "ground": "The arbiter's order of 2026-12-15 (part B, the clerk check): proof of a changed record holds in every stakes class; a gap that only shows the clerk was absent makes Sig unable to judge, never an alarm. The rule: every clerk receipt of this record's chain must find its line, unchanged, at its sequence number. A receipt without its line reads ALARM; a line that does not commit to its receipt's payload_commitment reads ALARM; a line without a receipt is unchanged (tail disclosed, hole CANNOT_ASSESS); a receipt the clerk's store does not hold, or commitments with no way to compute the line's own, reads CANNOT_ASSESS (RECEIPT_NOT_AT_CLERK). The alarm is returned before every blind arm in F3. Built tests-first on branch demo-break-2 (7eea093 tests, 4e779d0 build); the full draft with its table is the build seat's private file, read by the audit."
+  },
+  "expiresAt": "2026-12-22T18:00:00Z",
+  "arbiter": {
+    "word": "Signed by the arbiter, recorded by the audit, 2026-12-15, after the live count read 1789 lines, 1789 stamps, 1789 fit, 0 gone, 0 changed, 0 not at the clerk. It opens these two files at these bytes and nothing else: src/mica/sig/index.ts 2132226784249809c9f6d5b1699bbb463e19c3597f8299c052b4efe765ab7dbc and src/mica/sig-f3-clerk.test.ts f9c6c4cb5855913fe7ac6fc4d8843d2cf82663c69a8d2ec755e7dd6240cac2e9, which are the build at 4e779d0 with the words '(draft, unsigned)' taken out of the TCC comments and '(draft ticket, unsigned)' made '(ticket TCC)'; any other hash is a stop. Rulings on the three questions: (1) a writer mismatch with commitments present is ALARM, as built; (2) the tail stays disclosed, no lag bound now; (3) the export stays closed. It does not allow laying, a separate act of the arbiter's. The build seat wrote these words; the authority is the signature they cite. expiresAt is the seat's fill, one week, as earlier tickets.",
+    "date": "2026-12-15"
+  },
+  "conditions": [
+    "1. EXACTLY THESE BYTES: the two files at the hashes named in the arbiter's word; any other hash is a stop.",
+    "2. TICKET AND BOTH RE-PINS IN ONE COMMIT, so SPENT on landing: the core door reads CLOSED on that commit.",
+    "3. NO FROZEN VERDICT MOVES: verdict-logic and substrate-snapshot unchanged; FlagReport gains no key, the new counts ride on F3's coverage.",
+    "4. NO OTHER FILE UNDER src/mica/ MOVES; the export stays closed (ruling 3).",
+    "5. THE TAIL IS NOT CHARGED and no lag bound is declared (ruling 2).",
+    "6. WHAT THIS DOES NOT DO: the content half needs the bridge to hand Sig the clerk's store and the record's commitment (another repository, its own act). Without it the box gets the receipt-without-line check only, which takes effect as soon as sig/index.ts is laid; the live count of 2026-12-15 read 0 for it.",
+    "7. LIMIT, stated: the receipt-without-line check reads the carrier's stamps file, not the clerk's store; an account that could edit that file as well as the record could turn the newest rewritten lines into a tail. The stronger form, counting receipts by channel in the store, is not built."
+  ],
+  "base": "4e779d0b75e59829269c8b0feff162279de9aebe"
+}

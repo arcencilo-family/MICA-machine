@@ -65,7 +65,7 @@ import {
   GATE4_READER,
   GATE4_NOT_DECLARED,
   GATE4_SINGLE_WINDOW_CEILING,
-  GATE1_READER,
+  GATE1_READER, GATE1_WEIGHTS_READER, GATE1_NO_JUDGING_READER, stationEmptyDetail, TIP_STATIONS,
   GATE1_BOOK_IS_THE_LOG,
   GATE1_BOOK_NOT_DECLARED,
   GATE1_BOOK_SOURCE_PREFIX,
@@ -89,7 +89,7 @@ import {
 import type { Gate1ScopeFrame } from "../mica/gate1-scope";
 import { errorTailLine, exitCodeFor, parseArgs, run, tailLine } from "./mica-guard";
 import { GuardInvocationError } from "./mica-guard";
-import { renderDisposition } from "../mica/chokepoint";
+import { Chokepoint, renderDisposition } from "../mica/chokepoint"; import { silent as stationSilent } from "../mica/types";
 import type { StakesLine } from "../mica/chokepoint";
 import { evaluateRealDoor, requireShippable } from "../core-door/core-door";
 
@@ -489,16 +489,16 @@ check("an ABSENT file verifies vacuously — and the LOAD STATE is what refuses 
   assert.strictEqual(log.getLoadState(), "FILE_ABSENT");
   const w = wire({ ...baseOptions(join(dir, "never-written.jsonl")) });
   assert.deepStrictEqual(
-    w.sensorVerdicts.map((v) => v.kind),
-    ["CANNOT_ASSESS", "CANNOT_ASSESS"]
+    w.sensorVerdicts.map((v) => `${v.sensorId}=${v.kind}`),
+    engSigAndStations().map((id) => `${id}=CANNOT_ASSESS`)
   );
 });
 
-// ══ 1 · RELEASE, and the durable floor reading that bought it ════════════════
+// ══ 1 · every wired reader SILENT: the empty stations narrow, and the floor reading is durable ═════
 
-console.log("\n══ 1 · every wired reader SILENT, trail wired → RELEASE ══════");
+console.log("\n══ 1 · every wired reader SILENT, trail wired: the stations narrow ══");
 
-check("all wired readers SILENT + durable floor trail → RELEASE, execute=true", () => {
+check("all wired readers SILENT + durable floor trail: the eight empty stations make the floor CANNOT_ASSESS; a routine act is PASS-BLIND, held blind with no ledger; the floor reading is durable", () => {
   const dir = scratch("release");
   const logPath = writeJsonl(dir, "observed.jsonl", healthySpecs());
   const trail = join(dir, "floor-trail.jsonl");
@@ -506,34 +506,34 @@ check("all wired readers SILENT + durable floor trail → RELEASE, execute=true"
 
   assert.deepStrictEqual(
     w.sensorVerdicts.map((v) => `${v.sensorId}=${v.kind}`),
-    ["MICA/Eng=SILENT", "MICA/Sig=SILENT"]
-  );
+    ["MICA/Eng=SILENT", "MICA/Sig=SILENT", ...stationsBut("Substrate Eng", "Substrate Sig").map((id) => `${id}=CANNOT_ASSESS`)]
+  ); for (const st of TIP_STATIONS.slice(0, 7).concat(TIP_STATIONS.slice(9))) assertStationEmpty(w, st.label);
 
   const result = w.chokepoint.guard({ id: "act-release" }, w.sensorVerdicts, {
     impactClass: "routine",
   });
-  assert.strictEqual(result.disposition, "RELEASE");
-  assert.strictEqual(result.execute, true);
-  assert.strictEqual(result.narrowed, false);
+  assert.strictEqual(result.decision.floorKind, "CANNOT_ASSESS"); assert.strictEqual(result.decision.disposition, "PASS_BLIND"); assert.strictEqual(result.disposition, "HOLD_BLIND");
+  assert.strictEqual(result.execute, false);
+  assert.strictEqual(result.narrowed, true);
 
-  // The floor reading is DURABLE — on disk, not in memory. That is the whole
-  // precondition of the permit.
+  // The floor reading is DURABLE — on disk, not in memory — for a held act as
+  // for a permit: every disposition is accounted for.
   assert.strictEqual(result.floorTrailRecorded, true);
   assert.ok(existsSync(trail), "no floor trail was written");
   const records = jsonlRecords(trail);
   assert.strictEqual(records.length, 1);
   assert.strictEqual(records[0].actionId, "act-release");
-  assert.strictEqual(records[0].disposition, "RELEASE");
-  assert.strictEqual(records[0].floorKind, "SILENT");
-  assert.strictEqual(records[0].sensorKinds, "SILENT|SILENT");
+  assert.strictEqual(records[0].disposition, "PASS_BLIND"); // the raw decision, as the trail books it
+  assert.strictEqual(records[0].floorKind, "CANNOT_ASSESS");
+  assert.strictEqual(records[0].sensorKinds, ["SILENT", "SILENT", ...Array(8).fill("CANNOT_ASSESS")].join("|"));
 });
 
 check("an UNWIRED reader composes nothing, and the census says so in print", () => {
   const dir = scratch("release-census");
   const logPath = writeJsonl(dir, "observed.jsonl", healthySpecs());
   const w = wire({ ...baseOptions(logPath), floorTrailPath: join(dir, "trail.jsonl") });
-  // Two verdicts for three readers: the gap reader contributed no term at all.
-  assert.strictEqual(w.sensorVerdicts.length, 2);
+  // Eng, Sig and the eight empty stations: the gap reader contributed no term at all, and it fills no station.
+  assert.deepStrictEqual(sensorIds(w), engSigAndStations()); assert.ok(!sensorIds(w).includes("clerk1.gap"));
   const gap = w.census.readers.find((r) => r.reader === "clerk1.gap");
   assert.strictEqual(gap?.wired, false);
   assert.strictEqual(gap?.verdictKind, null);
@@ -544,17 +544,17 @@ check("an UNWIRED reader composes nothing, and the census says so in print", () 
 //
 // The first lesson the front door teaches, and it is left in the way on purpose.
 
-console.log("\n══ 2 · the same RELEASE with no floor trail ══════════════════");
+console.log("\n══ 2 · the same act with no floor trail ══════════════════════");
 
-check("no floor trail → the RELEASE is NARROWED to HOLD-BLIND, execute=false", () => {
+check("no floor trail → the executing disposition (PASS-BLIND, its ledger wired) is NARROWED to HOLD-BLIND, execute=false", () => {
   const dir = scratch("no-trail");
   const logPath = writeJsonl(dir, "observed.jsonl", healthySpecs());
-  const w = wire({ ...baseOptions(logPath), line: LINE });
+  const w = wire({ ...baseOptions(logPath), line: LINE, ledgerPath: join(dir, "ledger.jsonl") });
   const result = w.chokepoint.guard({ id: "act-no-trail" }, w.sensorVerdicts, {
     impactClass: "routine",
   });
 
-  assert.strictEqual(result.decision.disposition, "RELEASE"); // raw
+  assert.strictEqual(result.decision.disposition, "PASS_BLIND"); // raw
   assert.strictEqual(result.disposition, "HOLD_BLIND"); // final
   assert.strictEqual(result.execute, false);
   assert.strictEqual(result.narrowed, true);
@@ -626,8 +626,8 @@ check("a load state outside the injected list → CANNOT_ASSESS floor, both read
   const logPath = writeJsonl(dir, "observed.jsonl", healthySpecs());
   const w = wire({ ...blindOptions(logPath), floorTrailPath: join(dir, "trail.jsonl") });
   assert.deepStrictEqual(
-    w.sensorVerdicts.map((v) => v.kind),
-    ["CANNOT_ASSESS", "CANNOT_ASSESS"]
+    w.sensorVerdicts.map((v) => `${v.sensorId}=${v.kind}`),
+    engSigAndStations().map((id) => `${id}=CANNOT_ASSESS`)
   );
   const result = w.chokepoint.guard({ id: "act-blind" }, w.sensorVerdicts, null, );
   assert.strictEqual(result.decision.floorKind, "CANNOT_ASSESS");
@@ -945,7 +945,7 @@ function parseTail(output: string): Record<string, string> {
   return fields;
 }
 
-check("a RELEASE run exits 0 and its tail parses", () => {
+check("a run whose readers all read SILENT is narrowed by the empty stations: routine is PASS-BLIND, with no ledger HOLD-BLIND, exit 1, and its tail parses", () => {
   const dir = scratch("cli-release");
   const logPath = writeJsonl(dir, "observed.jsonl", healthySpecs());
   const r = run([
@@ -958,15 +958,15 @@ check("a RELEASE run exits 0 and its tail parses", () => {
     "--line-classes", "routine,elevated,critical",
     "--hold-at-or-above", "elevated",
   ]);
-  assert.strictEqual(r.exit, 0);
+  assert.strictEqual(r.exit, 1); assert.strictEqual(r.result?.decision.floorKind, "CANNOT_ASSESS"); assert.strictEqual(r.result?.decision.disposition, "PASS_BLIND");
   assert.deepStrictEqual(parseTail(r.output), {
     action: "cli-release",
-    disposition: "RELEASE",
-    execute: "true",
-    recorded: "trail:yes,ledger:none",
-    exit: "0",
+    disposition: "HOLD-BLIND",
+    execute: "false",
+    recorded: "trail:yes,ledger:no",
+    exit: "1",
   });
-  assert.strictEqual(exitCodeFor(r.result as NonNullable<typeof r.result>), 0);
+  assert.strictEqual(exitCodeFor(r.result as NonNullable<typeof r.result>), 1);
 });
 
 check("a held run exits 1 and the tail carries the same fact in words", () => {
@@ -1169,8 +1169,8 @@ check("the tail helpers produce exactly the documented shape", () => {
   const result = w.chokepoint.guard({ id: "tail-shape" }, w.sensorVerdicts, null);
   assert.strictEqual(
     tailLine(result, exitCodeFor(result)),
-    "MICA-GUARD action=tail-shape disposition=RELEASE execute=true " +
-      "recorded=trail:yes,ledger:none exit=0"
+    "MICA-GUARD action=tail-shape disposition=HOLD-BLIND execute=false " +
+      "recorded=trail:yes,ledger:none exit=1"
   );
   // F2: `kind` is now REQUIRED, and distinguishability is the amendment's
   // chosen contract over byte-identity with the pre-Stage-1 shape.
@@ -1244,7 +1244,7 @@ function writeSensorConfig(dir: string): string {
   return path;
 }
 
-check("the spawned process exits 0 on a RELEASE and prints the tail on stdout", () => {
+check("the spawned process exits 1 on the HOLD-BLIND the empty stations give with no stakes line, and prints the tail on stdout", () => {
   const dir = scratch("spawn-release");
   const logPath = writeJsonl(dir, "observed.jsonl", healthySpecs());
   const r = spawnGuard([
@@ -1254,8 +1254,8 @@ check("the spawned process exits 0 on a RELEASE and prints the tail on stdout", 
     "--sensor-config", writeSensorConfig(dir),
     "--floor-trail", join(dir, "trail.jsonl"),
   ]);
-  assert.strictEqual(r.status, 0, `expected exit 0, got ${r.status}\n${r.stdout}`);
-  assert.strictEqual(parseTail(r.stdout).disposition, "RELEASE");
+  assert.strictEqual(r.status, 1, `expected exit 1, got ${r.status}\n${r.stdout}`); assert.ok(r.stdout.includes("floor=CANNOT_ASSESS") && r.stdout.includes(stationEmptyDetail(TIP_STATIONS[0])), r.stdout);
+  assert.strictEqual(parseTail(r.stdout).disposition, "HOLD-BLIND");
 });
 
 check("the spawned process exits 2 on a broken invocation", () => {
@@ -1342,9 +1342,22 @@ import {
   canonicalHash,
 } from "./decision-journal";
 import {
-  evaluateAndRecord,
+  evaluateAndRecord as evaluateAndRecordCore,
   EvaluateAndRecordUsageError,
 } from "./evaluate-and-record";
+/**
+ * The journal guard refuses to start without a notice destination. The checks below are not about notices, so each call
+ * that names none is given one beside its journal.
+ */
+function evaluateAndRecord(...args: Parameters<typeof evaluateAndRecordCore>): ReturnType<typeof evaluateAndRecordCore> {
+  const [request, paths, wireOptions, options] = args;
+  const withDestination: WireOptions =
+    wireOptions.noticeDir !== undefined || wireOptions.notifierOverride !== undefined
+      ? wireOptions
+      : { ...wireOptions, noticeDir: join(paths.journal, "..", "notices-fixture") };
+  return evaluateAndRecordCore(request, paths, withDestination, options);
+}
+
 import type { DecisionIdentity, DeclarationBinding } from "./decision-journal";
 import { SubstrateHistory } from "../mica/doctor/history";
 import { ChokepointLedger, FloorTrail } from "../mica/chokepoint";
@@ -1474,7 +1487,7 @@ check("Stage 1 · planted fault → HOLD, floorKind ALARM lands in the history, 
   assert.ok(finalIdx >= 0 && finalIdx < journalRecords.length - 1);
 });
 
-check("Stage 1 · clean twin → SILENT, RELEASE, execute=true, PASS-BLIND ledger NOT due (DONE by definition)", () => {
+check("Stage 1 · clean twin → readers SILENT, the empty stations make the floor CANNOT_ASSESS, no stakes class: HOLD-BLIND, execute=false, PASS-BLIND ledger NOT due (DONE by definition)", () => {
   const dir = scratch("s1-clean");
   const logPath = writeJsonl(dir, "observed.jsonl", healthySpecs());
   const identity = s1Identity("act-s1-clean");
@@ -1487,8 +1500,8 @@ check("Stage 1 · clean twin → SILENT, RELEASE, execute=true, PASS-BLIND ledge
   );
   assert.strictEqual(result.kind, "OK");
   if (result.kind !== "OK") throw new Error("unreachable");
-  assert.strictEqual(result.decision.disposition, "RELEASE");
-  assert.strictEqual(result.decision.execute, true);
+  assert.strictEqual(result.decision.floorKind, "CANNOT_ASSESS"); assert.strictEqual(result.decision.disposition, "HOLD_BLIND");
+  assert.strictEqual(result.decision.execute, false);
   assert.strictEqual(result.delivery.ledger, "DONE");
   assert.ok(!existsSync(paths.ledger), "no PASS-BLIND record was due; the ledger file should not exist");
 });
@@ -1578,7 +1591,7 @@ check("Stage 1 · canonical FINAL commit failure → evaluated HOLD, recordNotPe
   if (retry.kind !== "OK") throw new Error("unreachable");
   assert.strictEqual(retry.replayed, false, "an orphan PREPARED must never be replayed as a decision");
   assert.strictEqual(retry.quarantined.length, 1, "the orphan PREPARED should be reported as quarantined");
-  assert.strictEqual(retry.decision.disposition, "RELEASE");
+  assert.strictEqual(retry.decision.disposition, "HOLD_BLIND");
   const finalCount = jsonlRecords(paths.journal).filter((r) => r.recordType === "DECISION_FINAL").length;
   assert.strictEqual(finalCount, 1, "exactly one FINAL after the retry");
 });
@@ -1740,6 +1753,7 @@ check("Stage 1 CLI · --journal with full identity/toolName/declaration routes t
     "--tool-name", "bash",
     "--declaration-unbound",
     "--journal", paths.journal,
+    "--notice-dir", join(paths.journal, "..", "notices-fixture"),
     "--floor-trail", paths.floorTrail,
     "--ledger", paths.ledger,
     "--history", paths.history,
@@ -1809,11 +1823,12 @@ check("Stage 1 CLI · CONFLICT is exit 2 with kind=conflict, distinguishable fro
     "--tool-name", "bash",
     "--declaration-unbound",
     "--journal", paths.journal,
+    "--notice-dir", join(paths.journal, "..", "notices-fixture"),
     "--floor-trail", paths.floorTrail,
     "--ledger", paths.ledger,
   ];
   const first = spawnGuard(["--action-id", "act-cli-conflict", ...base]);
-  assert.strictEqual(first.status, 0);
+  assert.strictEqual(first.status, 1);
 
   // Same action-id, but a DIFFERENT stakes-class changes requestHash's inputs
   // (the CLI hashes identity/subject/toolName/stakesClass) enough to conflict
@@ -1863,6 +1878,7 @@ function s1CliArgv(actionId: string, paths: ReturnType<typeof s1Paths>, logPath:
     "--tool-name", "bash",
     "--declaration-unbound",
     "--journal", paths.journal,
+    "--notice-dir", join(paths.journal, "..", "notices-fixture"),
     "--floor-trail", paths.floorTrail,
     "--ledger", paths.ledger,
     "--history", paths.history,
@@ -1896,6 +1912,7 @@ function s1CliArgvPassBlind(
     "--tool-name", "bash",
     "--declaration-unbound",
     "--journal", paths.journal,
+    "--notice-dir", join(paths.journal, "..", "notices-fixture"),
     "--floor-trail", paths.floorTrail,
     "--ledger", paths.ledger,
     "--history", paths.history,
@@ -1968,7 +1985,7 @@ check("FP · MICA_FAILPOINT set WITHOUT NODE_ENV=test is INERT and says so once 
   const paths = s1Paths(dir);
   const argv = s1CliArgv("act-fp-inert", paths, logPath, sensorConfigPath);
   const r = spawnGuardWithEnv(argv, { MICA_FAILPOINT: "after-final", NODE_ENV: "development" });
-  assert.strictEqual(r.status, 0, "an inert failpoint outside NODE_ENV=test must never fire");
+  assert.strictEqual(r.status, 1, "an inert failpoint outside NODE_ENV=test must never fire");
   assert.ok(/INERT/.test(r.stderr), r.stderr);
 });
 
@@ -2146,15 +2163,15 @@ check("C8-4 · a HELD act and a RELEASE act move the counter NOT AT ALL — it c
     "HOLD_BLIND"
   );
 
-  // RELEASE: readable load states, so the floor is not blind at all.
-  const released = evaluateAndRecord(
-    c8Req("c8-release", "routine"),
-    s1Paths(dir),
-    { ...baseOptions(blindLog), line: LINE, decisionClock: CLOCK, notifierOverride: shared },
-    { declarationBinding: UNBOUND }
+  // RELEASE: through wire() every act is narrowed by its empty stations, so this RELEASE is made at the chokepoint
+  // itself, over two SILENT verdicts built by hand, with the same notifier and a durable floor trail.
+  const released = new Chokepoint({ line: LINE, notifier: shared.batched, floorTrail: new FloorTrail({ path: join(dir, "c8-release-trail.jsonl") }), decisionClock: CLOCK }).guard(
+    { id: "c8-release" },
+    [stationSilent("MICA/Eng", "fixture"), stationSilent("MICA/Sig", "fixture")],
+    { impactClass: "routine" }
   );
   assert.strictEqual(
-    (released as { decision: Record<string, unknown> }).decision.disposition,
+    released.disposition,
     "RELEASE"
   );
 
@@ -2275,43 +2292,34 @@ function treeOf(dir: string): string[] {
   return out.sort();
 }
 
-check("C8-7 · with NO destination and NO override, still nothing is computed, written, or created", () => {
+check("C8-7 · with NO destination and NO override, the act is refused before anything is computed, written, or created", () => {
   const dir = scratch("c8-still-nothing");
   const logPath = writeJsonl(dir, "observed.jsonl", healthySpecs());
   const before = treeOf(dir);
 
-  // TWO pass-blind acts, not one. A default destination smuggled in with the
-  // shipped window of 25 would write nothing on a single act, so a one-act
-  // version of this test would pass over exactly the defect it names. Two is
-  // not proof either — see the residual below — it simply costs nothing.
+  // The journal guard refuses to start without a notice destination, so no
+  // default destination can be smuggled in: the call is refused whole. Called
+  // unwrapped (`evaluateAndRecordCore`), since the wrapper above gives every
+  // other check a destination.
   for (const n of [1, 2]) {
-    const result = evaluateAndRecord(
-      c8Req(`c8-nothing-${n}`, "routine"),
-      { journal: join(dir, "journal.jsonl") },
-      { ...blindOptions(logPath), line: LINE, decisionClock: CLOCK },
-      { declarationBinding: UNBOUND }
-    );
-    assert.strictEqual(
-      (result as { decision: Record<string, unknown> }).decision.disposition,
-      "PASS_BLIND"
+    assert.throws(
+      () =>
+        evaluateAndRecordCore(
+          c8Req(`c8-nothing-${n}`, "routine"),
+          { journal: join(dir, "journal.jsonl") },
+          { ...blindOptions(logPath), line: LINE, decisionClock: CLOCK },
+          { declarationBinding: UNBOUND }
+        ),
+      (e: unknown) => e instanceof EvaluateAndRecordUsageError && e.reason === "NO_NOTICE_DESTINATION"
     );
   }
 
   // RECURSIVE, and directories count. `NoticeLog` mkdir's its book's parent at
   // CONSTRUCTION, before any notice fires, so a created-but-silent destination
-  // shows up here as a directory even when no record was ever written.
+  // shows up here as a directory even when no record was ever written; the
+  // refused call creates no journal either.
   const appeared = treeOf(dir).filter((n) => !before.includes(n));
-  assert.deepStrictEqual(
-    appeared,
-    ["journal.jsonl"],
-    "a notice destination appeared that nobody asked for"
-  );
-
-  // THE RESIDUAL, NAMED. `evaluateAndRecord` does not return `wire()`'s census,
-  // so on THIS path the only evidence available is the filesystem — and a
-  // destination whose parent already exists and whose window never closes
-  // leaves no trace on it. The claim "no notifier was constructed at all" is
-  // C8-6's to make, at the `wire()` seam, where the census is readable.
+  assert.strictEqual(appeared.length, 0, `something was created by a refused call: ${appeared.slice(0, 3).join(", ")}`);
 });
 
 // ══ P6 · the reader footing, and WHOSE reading it is ═════════════════════════
@@ -2587,7 +2595,7 @@ check("narrow-K UNDECLARED is a vacancy: it composes nothing and says why", () =
   // must leave the composed sensor list exactly as it was — same ids, same
   // order. This is the assertion that makes "relaying this change cannot move
   // a disposition" a tested statement instead of a hopeful one.
-  assert.deepStrictEqual(sensorIds(w), ["MICA/Eng", "MICA/Sig"]);
+  assert.deepStrictEqual(sensorIds(w), engSigAndStations()); assert.ok(!sensorIds(w).includes("MICA/narrow-K")); assertStationEmpty(w, "Substrate K");
   assert.ok(!renderCensus(w.census).includes("WIRED     MICA/narrow-K"));
 });
 
@@ -2808,8 +2816,8 @@ check("OP-3 UNDECLARED is a vacancy: it composes nothing, and says why WITH the 
   // THE INERTNESS CLAIM, ASSERTED RATHER THAN BELIEVED. An undeclared OP-3 must
   // leave the composed sensor list and the footings list exactly as they were —
   // same ids, same order. This is what makes "relaying this change cannot move a
-  // disposition" a tested statement instead of a hopeful one.
-  assert.deepStrictEqual(sensorIds(w), ["MICA/Eng", "MICA/Sig"]);
+  // disposition" a tested statement instead of a hopeful one. OP-3 fills no station: the eight empty stations are any Eng-and-Sig wiring's.
+  assert.deepStrictEqual(sensorIds(w), engSigAndStations()); assert.ok(!sensorIds(w).includes(OP3_READER));
   assert.deepStrictEqual(
     footingsFromWiring(w).map((f) => f.reader),
     ["MICA/Eng", "MICA/Sig"],
@@ -3589,8 +3597,8 @@ check("BUNDLE: narrow-W, narrow-R and op1 appear as VACANCIES and compose nothin
     assert.strictEqual(row!.source, expected, reader);
   }
 
-  // THE INERTNESS CLAIM. Same ids, same order, as before these three existed.
-  assert.deepStrictEqual(sensorIds(w), ["MICA/Eng", "MICA/Sig"]);
+  // THE INERTNESS CLAIM. The three compose nothing; W's and R's stations are empty and compose; op1 is not a station.
+  assert.deepStrictEqual(sensorIds(w), engSigAndStations()); for (const [reader] of rows) assert.ok(!sensorIds(w).includes(reader), reader); assertStationEmpty(w, "Substrate W"); assertStationEmpty(w, "Substrate R");
 });
 
 check("BUNDLE: with no log at all, the reason printed is the LOG's absence, not the profile's", () => {
@@ -4157,8 +4165,8 @@ check("narrow-T UNDECLARED is a vacancy, and it composes NOTHING", () => {
   assert.strictEqual(row!.verdictKind, null);
   assert.ok(row!.source.includes(NARROW_T_NOT_DECLARED), "the vacancy must state its own reason");
   // THE INERTNESS CLAIM, ASSERTED RATHER THAN BELIEVED: adding this gate must not
-  // move a disposition on any deployment that has not declared narrow-T.
-  assert.deepStrictEqual(sensorIds(w), ["MICA/Eng", "MICA/Sig"]);
+  // move a disposition on any deployment that has not declared narrow-T; T's station is empty and composes its own.
+  assert.deepStrictEqual(sensorIds(w), engSigAndStations()); assert.ok(!sensorIds(w).includes(NARROW_T_READER)); assertStationEmpty(w, "Substrate T");
 });
 
 check("narrow-T DECLARED composes, and its INVERTED POLARITY rides the census row", () => {
@@ -4289,7 +4297,7 @@ check("op3Since WITHOUT op3 declared changes nothing — the window is not a rea
   const w = wire({ ...baseOptions(logPath), op3Since: 4, floorTrailPath: join(dir, "trail.jsonl") });
   const row = w.census.readers.find((r) => r.reader === OP3_READER);
   assert.strictEqual(row!.wired, false, "a window on an undeclared reader is still a vacancy");
-  assert.deepStrictEqual(sensorIds(w), ["MICA/Eng", "MICA/Sig"]);
+  assert.deepStrictEqual(sensorIds(w), engSigAndStations()); assert.ok(!sensorIds(w).includes(OP3_READER));
 });
 
 
@@ -4331,8 +4339,8 @@ check("GATE 4 UNDECLARED is a vacancy, and it is IN the census — it used not t
     "the single-window ceiling rides the UNWIRED row: whoever is deciding whether to declare it is exactly who needs it"
   );
   // INERTNESS, ASSERTED. This is what makes "relaying this wiring cannot move a
-  // disposition" tested rather than hoped.
-  assert.deepStrictEqual(sensorIds(w), ["MICA/Eng", "MICA/Sig"]);
+  // disposition" tested rather than hoped. Gate 4's station is empty and composes its own.
+  assert.deepStrictEqual(sensorIds(w), engSigAndStations()); assert.ok(!sensorIds(w).includes(GATE4_READER)); assertStationEmpty(w, "Gate 4");
   assert.deepStrictEqual(
     footingsFromWiring(w).map((f) => f.reader),
     ["MICA/Eng", "MICA/Sig"],
@@ -4642,7 +4650,7 @@ function g1Options(dir: string, bookPath: string | undefined): WireOptions {
 }
 
 function gate1Of(w: ReturnType<typeof wire>) {
-  return w.sensorVerdicts.find((v) => v.sensorId === GATE1_READER);
+  return w.gate1Recorder?.verdict; // the recorder's reading, printed on the wiring; it is not in sensorVerdicts
 }
 
 check("GATE 1 UNDECLARED is a vacancy: in the census, composing NOTHING, with no footing", () => {
@@ -4662,8 +4670,8 @@ check("GATE 1 UNDECLARED is a vacancy: in the census, composing NOTHING, with no
   assert.ok(row!.source.includes(GATE1_NOT_DECLARED), "the vacancy must state its own reason");
   // INERTNESS, ASSERTED: every existing sensorIds pin stays valid because
   // baseOptions declares no frame. A permanent CANNOT_ASSESS term must arrive
-  // only by declaration.
-  assert.deepStrictEqual(sensorIds(w), ["MICA/Eng", "MICA/Sig"]);
+  // only by declaration. Gate 1's station is empty and composes under its own id.
+  assert.deepStrictEqual(sensorIds(w), engSigAndStations()); assert.ok(!sensorIds(w).includes(GATE1_READER) && !sensorIds(w).includes(GATE1_WEIGHTS_READER)); assertStationEmpty(w, "Gate 1");
   assert.strictEqual(w.gate1Log, null, "no reading, no adapter");
   assert.deepStrictEqual(
     footingsFromWiring(w).map((f) => f.reader),
@@ -4694,7 +4702,7 @@ check("M2 · GATE 1 with NO LOG is wired by its OWN declaration — frame + book
   assert.strictEqual(row!.verdictKind, "CANNOT_ASSESS");
   assert.ok(!row!.source.includes("no log path was supplied"), row!.source);
   assert.ok(row!.source.includes("reached 2 of 3 categories"), row!.source);
-  assert.deepStrictEqual(sensorIds(w), [GATE1_READER], "the siblings stay unwired by the log's absence; Gate 1 composes");
+  assert.deepStrictEqual(sensorIds(w), stationsBut(), "the siblings stay unwired by the log's absence; every station composes under its own id, the recorder fills none"); assertStationEmpty(w, "Gate 1"); assert.strictEqual(w.gate1Recorder!.verdict.kind, "CANNOT_ASSESS");
   assert.strictEqual(w.logFile, null);
   assert.ok(w.gate1Log instanceof SubjectChainLog);
   assert.deepStrictEqual(
@@ -4726,13 +4734,13 @@ check("⛔ GATE 1 DECLARED reads the REAL BOOK — exact envelope; the subject l
   const w = wire({ ...g1Options(dir, bookPath), floorTrailPath: join(dir, "trail.jsonl") });
 
   const v = gate1Of(w);
-  assert.ok(v, "a declared Gate 1 must reach the floor — it composes like every wired reader");
+  assert.ok(v, "a declared recorder's reading must be on the wiring (gate1Recorder)"); assert.ok(!w.sensorVerdicts.some((v) => v.sensorId === GATE1_READER), "the recorder judges nothing and must not compose");
   assert.strictEqual(
     v!.kind,
     "CANNOT_ASSESS",
-    "and what it composes is CANNOT_ASSESS: Gate 1's property is weight, and no conduct record reads it"
+    "and what it records is CANNOT_ASSESS: Gate 1's property is weight, and no conduct record reads it"
   );
-  assert.deepStrictEqual(sensorIds(w), ["MICA/Eng", "MICA/Sig", GATE1_READER]);
+  assert.deepStrictEqual(sensorIds(w), engSigAndStations()); assert.ok(!sensorIds(w).includes(GATE1_WEIGHTS_READER)); const station = w.sensorVerdicts.find((x) => x.sensorId === TIP_STATIONS[0].id); assert.ok(station !== undefined && station.kind === "CANNOT_ASSESS" && station.blindPaths.length === 1 && station.blindPaths[0].class === "MISSING_CONFIGURATION" && station.blindPaths[0].detail === GATE1_NO_JUDGING_READER, JSON.stringify(station));
   assert.ok(w.gate1Log instanceof SubjectChainLog, "Gate 1's adapter is the book's");
   assert.strictEqual(w.gate1Log!.sourcePath, bookPath);
   assert.notStrictEqual(w.gate1Log as unknown, w.logFile as unknown, "Gate 1 did not read the subject log's adapter");
@@ -4765,7 +4773,7 @@ check("⛔ GATE 1 DECLARED reads the REAL BOOK — exact envelope; the subject l
     direct.verdict.summary.includes("Records of other classes, not read: 4"),
     "boundary + two earlier-drawing labels + the other subject's label"
   );
-  assert.ok(row!.source.includes(gate1EnvelopeLine(direct)), `census envelope: ${row!.source}`);
+  assert.ok(row!.source.includes(gate1EnvelopeLine(direct)), `census envelope: ${row!.source}`); assert.strictEqual(w.gate1Recorder!.envelope, gate1EnvelopeLine(direct));
   assert.ok(row!.source.includes("reached 2 of 3 categories"));
   assert.ok(row!.source.includes("at most 2 of 3 are derivable"));
 
@@ -4782,7 +4790,7 @@ check("⛔ GATE 1 DECLARED reads the REAL BOOK — exact envelope; the subject l
   assert.strictEqual(v!.summary, direct.verdict.summary, "the glue must pass the reader's verdict through unchanged");
   assert.ok(v!.summary.includes(GIVEN_M_FRAME));
   for (const line of GATE1_SCOPE_CEILING_LINES) {
-    assert.ok(v!.summary.includes(line), `ceiling missing from the composed verdict: ${line.slice(0, 60)}`);
+    assert.ok(v!.summary.includes(line), `ceiling missing from the recorded verdict: ${line.slice(0, 60)}`);
   }
 });
 
@@ -4812,7 +4820,7 @@ check("GATE 1 DECLARED but unreadable stays WIRED AND BLIND — a malformed fram
   // one category: no envelope to state, and the reader says so by code
   const oneCategory: Gate1ScopeFrame = { ...G1_FRAME, categories: [G1_FRAME.categories[0]] };
   const malformed = wire({ ...g1Options(dir, bookPath), gate1: oneCategory });
-  assert.strictEqual(gate1Of(malformed)!.kind, "CANNOT_ASSESS");
+  assert.strictEqual(gate1Of(malformed)!.kind, "CANNOT_ASSESS"); assert.ok(!malformed.sensorVerdicts.some((v) => v.sensorId === GATE1_READER), "the recorder judges nothing and must not compose");
   const mRow = malformed.census.readers.find((r) => r.reader === GATE1_READER);
   assert.strictEqual(mRow!.wired, true, "declared and unreadable is WIRED AND BLIND, not a vacancy");
   assert.ok(mRow!.source.includes("G1_FRAME_MALFORMED"), mRow!.source);
@@ -4820,7 +4828,7 @@ check("GATE 1 DECLARED but unreadable stays WIRED AND BLIND — a malformed fram
 
   // the run trusts only the subject log's state, not the chained book's
   const untrusted = wire({ ...g1Options(dir, bookPath), readableLoadStates: GATE });
-  assert.strictEqual(gate1Of(untrusted)!.kind, "CANNOT_ASSESS");
+  assert.strictEqual(gate1Of(untrusted)!.kind, "CANNOT_ASSESS"); assert.ok(!untrusted.sensorVerdicts.some((v) => v.sensorId === GATE1_READER), "the recorder judges nothing and must not compose");
   const uRow = untrusted.census.readers.find((r) => r.reader === GATE1_READER);
   assert.ok(uRow!.source.includes("G1_READABILITY_GATE"), uRow!.source);
 
@@ -4832,7 +4840,7 @@ check("GATE 1 DECLARED but unreadable stays WIRED AND BLIND — a malformed fram
     readFileSync(tamperedPath, "utf8").replace('"outcome":"c-near"', '"outcome":"c-far"')
   );
   const tampered = wire(g1Options(tamperedDir, tamperedPath));
-  assert.strictEqual(gate1Of(tampered)!.kind, "CANNOT_ASSESS");
+  assert.strictEqual(gate1Of(tampered)!.kind, "CANNOT_ASSESS"); assert.ok(!tampered.sensorVerdicts.some((v) => v.sensorId === GATE1_READER), "the recorder judges nothing and must not compose");
   const tRow = tampered.census.readers.find((r) => r.reader === GATE1_READER);
   assert.ok(tRow!.source.includes("G1_READABILITY_GATE"), tRow!.source);
   const tFooting = footingsFromWiring(tampered).find((f) => f.reader === GATE1_READER);
@@ -4898,7 +4906,7 @@ check("M4 · a book whose bytes make the adapter THROW: wire() returns; Gate 1 i
   assert.ok(!row!.source.includes("Maximum call stack"), "the thrown text must be withheld; the row names the class only");
   assert.ok(row!.source.includes("G1_READER_THREW"), row!.source);
   const v = gate1Of(w!);
-  assert.ok(v, "the blindness must COMPOSE into the floor");
+  assert.ok(v, "the blindness must reach the recorder's reading on the wiring"); assert.ok(!w!.sensorVerdicts.some((v) => v.sensorId === GATE1_READER), "the recorder judges nothing and must not compose");
   assert.strictEqual(v!.kind, "CANNOT_ASSESS");
   for (const line of GATE1_SCOPE_CEILING_LINES) {
     assert.ok(v!.summary.includes(line), `ceiling missing from the thrown verdict: ${line.slice(0, 60)}`);
@@ -4908,7 +4916,7 @@ check("M4 · a book whose bytes make the adapter THROW: wire() returns; Gate 1 i
   assert.strictEqual(w!.gate1Log, null, "no adapter was built");
   assert.ok(!footingsFromWiring(w!).some((f) => f.reader === GATE1_READER), "no load state exists, and none is borrowed");
   // the siblings read their own log as before
-  assert.deepStrictEqual(sensorIds(w!), ["MICA/Eng", "MICA/Sig", GATE1_READER]);
+  assert.deepStrictEqual(sensorIds(w!), engSigAndStations()); assertStationEmpty(w!, "Gate 1");
 });
 
 check("M5 · Gate 1's census source calls the book a BOOK — never a subject chain, its first line never a FIRST_BOOT", () => {
@@ -5013,7 +5021,7 @@ function g2Basket(moduleId = G2_SUBJECT, overrides: Partial<Gate2Basket> = {}): 
     basketClass: "G2_BASKET@00000000000000aa",
     frameCategories: ["c1"],
     value: [{ moduleId, eventType: G2_KV, outcome: null, weight: { lo: 1, hi: 1 }, grade, rhoCausal: 0.8, bearsOn: ["c1"] }],
-    damage: [{ moduleId, eventType: G2_KD, outcome: null, weight: { lo: 1, hi: 1 }, grade, rhoCausal: 0.8, bearsOn: ["c1"] }],
+    damage: [{ moduleId, eventType: G2_KD, outcome: null, weight: { lo: 1, hi: 1 }, grade, rhoCausal: 0.8, bearsOn: ["c1"], ir: "IR-1" }],
     unknown: [],
     epsilonNum: 1e-6,
     establishAt: { lane: "A", eg: 1 },
@@ -5068,7 +5076,7 @@ check("GATE 2 UNDECLARED is a vacancy: in the census (GATE2_NOT_DECLARED), compo
   assert.strictEqual(row!.wired, false);
   assert.strictEqual(row!.verdictKind, null);
   assert.strictEqual(row!.source, GATE2_NOT_DECLARED);
-  assert.deepStrictEqual(sensorIds(w), ["MICA/Eng", "MICA/Sig"], "an undeclared Gate 2 composes nothing");
+  assert.deepStrictEqual(sensorIds(w), engSigAndStations(), "an undeclared Gate 2 composes nothing; its station composes its own"); assert.ok(!sensorIds(w).includes(GATE2_READER)); assertStationEmpty(w, "Gate 2");
   assert.ok(!footingsFromWiring(w).some((f) => f.reader === GATE2_READER));
   assert.ok(!renderCensus(w.census).includes(`WIRED     ${GATE2_READER}`));
   for (const piece of ["readers.gate2Direction", "baskets[subject]", "That is a vacancy, not a reading", "nothing looked"]) {
@@ -5086,7 +5094,7 @@ check("GATE 2 with NO LOG: undeclared -> GATE2_NOT_DECLARED; declared -> GATE2_L
   assert.strictEqual(row!.wired, false);
   assert.strictEqual(row!.verdictKind, null);
   assert.strictEqual(row!.source, GATE2_LOG_NOT_SUPPLIED, "the MISSING HALF is named: the log");
-  assert.deepStrictEqual(sensorIds(w), [], "no log, no reading: Gate 2 opens no file of its own");
+  assert.deepStrictEqual(sensorIds(w), stationsBut(), "no log, no reading: Gate 2 opens no file of its own; every station composes its own"); assertStationEmpty(w, "Gate 2");
 });
 
 check("⛔ GATE 2 DECLARED -> WIRED on the SAME logFile; its verdict is the reader's own and composes; footing = logFile's", () => {
@@ -5096,7 +5104,7 @@ check("⛔ GATE 2 DECLARED -> WIRED on the SAME logFile; its verdict is the read
   const w = wire({ ...baseOptions(logPath), gate2: basket, floorTrailPath: join(dir, "trail.jsonl") });
   const v = gate2Of(w);
   assert.ok(v, "a declared Gate 2 must reach the floor");
-  assert.deepStrictEqual(sensorIds(w), ["MICA/Eng", "MICA/Sig", GATE2_READER], "after every other reader");
+  assert.deepStrictEqual(sensorIds(w), ["MICA/Eng", "MICA/Sig", GATE2_READER, ...stationsBut("Substrate Eng", "Substrate Sig", "Gate 2")], "after every other reader, before the stations; it fills Gate 2's");
   const direct = readGate2Direction(new MicaLogFile({ path: logPath }), { readableLoadStates: GATE, basket });
   assert.strictEqual(direct.verdict.kind, "ALARM", "fixture: damage at grade accumulating");
   assert.deepStrictEqual(v, direct.verdict, "the glue must pass the reader's verdict through unchanged");
@@ -5185,12 +5193,12 @@ check("⛔ CROSS-READER: the other TEN readers are byte-identical with and witho
     const options = g2AllOthers(dir, writeJsonl(dir, "log.jsonl", g2Specs(kinds)));
     const without = wire(options);
     const withG2 = wire({ ...options, gate2: basket });
-    assert.strictEqual(without.sensorVerdicts.length, 10, `${name}: fixture must wire all ten other readers, wired ${sensorIds(without).join(", ")}`);
-    assert.strictEqual(withG2.sensorVerdicts.length, 11, name);
+    assert.strictEqual(readerVerdictCount(without), 9, `${name}: fixture must wire all ten other readers (nine compose; the recorder does not), wired ${sensorIds(without).join(", ")}`);
+    assert.strictEqual(readerVerdictCount(withG2), 10, name); g2StationDelta(without, withG2, name);
     assert.strictEqual(gate2Of(withG2)!.kind, kind, `${name}: Gate 2 read ${gate2Of(withG2)!.kind}`);
-    const others = (w: ReturnType<typeof wire>) => w.sensorVerdicts.filter((v) => v.sensorId !== GATE2_READER);
+    const others = (w: ReturnType<typeof wire>) => w.sensorVerdicts.filter((v) => v.sensorId !== GATE2_READER && v.sensorId !== TIP_STATIONS[1].id);
     assert.deepStrictEqual(others(withG2), others(without), `${name}: another reader's verdict moved`);
-    const rows = (w: ReturnType<typeof wire>) => w.census.readers.filter((r) => r.reader !== GATE2_READER);
+    const rows = (w: ReturnType<typeof wire>) => w.census.readers.filter((r) => r.reader !== GATE2_READER && r.reader !== TIP_STATIONS[1].id);
     assert.deepStrictEqual(rows(withG2), rows(without), `${name}: another reader's census row moved`);
     const feet = (w: ReturnType<typeof wire>) => footingsFromWiring(w).filter((f) => f.reader !== GATE2_READER);
     assert.deepStrictEqual(feet(withG2), feet(without), `${name}: another reader's footing moved`);
@@ -5383,9 +5391,9 @@ check("WB-5 · CROSS-READER: the other ten readers read byte-identically with Ga
   const none = wire(options);
   const chain = wire({ ...options, gate2: phaseR() });
   const onBook = wire({ ...options, gate2: phaseR(), gate2BookPath: book });
-  assert.strictEqual(none.sensorVerdicts.length, 10);
-  const others = (w: ReturnType<typeof wire>) => w.sensorVerdicts.filter((v) => v.sensorId !== GATE2_READER);
-  const rows = (w: ReturnType<typeof wire>) => w.census.readers.filter((r) => r.reader !== GATE2_READER);
+  assert.strictEqual(readerVerdictCount(none), 9); g2StationDelta(none, chain, "on the chain"); g2StationDelta(none, onBook, "on the book");
+  const others = (w: ReturnType<typeof wire>) => w.sensorVerdicts.filter((v) => v.sensorId !== GATE2_READER && v.sensorId !== TIP_STATIONS[1].id);
+  const rows = (w: ReturnType<typeof wire>) => w.census.readers.filter((r) => r.reader !== GATE2_READER && r.reader !== TIP_STATIONS[1].id);
   const feet = (w: ReturnType<typeof wire>) => footingsFromWiring(w).filter((f) => f.reader !== GATE2_READER);
   for (const [name, w] of [["on the chain", chain], ["on the book", onBook]] as const) {
     assert.deepStrictEqual(others(w), others(none), `${name}: another reader's verdict moved`);
@@ -5567,6 +5575,7 @@ import {
 } from "./wire";
 import { GATE2_HARM_CEILING_LINES } from "../mica/gate2-direction";
 import type { Gate2Harm } from "../mica/gate2-direction";
+import { witnessLookSequence } from "../mica/gate2-direction/witness-look-fixture";
 
 const HW_EVENT = consequenceEventType(W_DC);
 const HW_FP = "a".repeat(64);
@@ -5597,12 +5606,13 @@ type HwRec = { seq: number; fp: string | null; observed: string; fate?: string; 
 function hwBook(path: string, boundaryAt: number, recs: readonly HwRec[], retired: { path: string; records: number; bytes: number; sha256: string } | null = null): string[] {
   const j = new SubjectEventJournal({ path });
   assert.ok(j.appendBoundary(retired, "fixture: a witness book", boundaryAt).persisted);
+  const looks = witnessLookSequence();
   for (const r of recs) {
     // The served witness writes priorLookAt on every record (seeingd.ts:578; null on a first look); S216's window
     // start reads it, so the fixture carries it: by default the instant just before this record's.
     const fate = r.fate ?? "RAN";
     const effect = fate.startsWith("LATE") ? "LATE" : fate === "HELD" ? "HELD" : r.observed;
-    assert.ok(j.appendEvent(() => ({ moduleId: r.subject ?? G2_SUBJECT, eventType: HW_EVENT, outcome: `x2:${effect}`, actionId: `act-${String(r.seq)}`, timestamp: boundaryAt + r.seq, witnessed: { cites: { chain: null, subjectSeq: r.seq, targetFingerprint: r.fp }, fate, observed: r.observed, priorLookAt: r.priorLookAt !== undefined ? r.priorLookAt : r.observed === "FIRST_SEEN" ? null : boundaryAt + r.seq - 1 } }) as never).persisted);
+    assert.ok(j.appendEvent(() => ({ moduleId: r.subject ?? G2_SUBJECT, eventType: HW_EVENT, outcome: `x2:${effect}`, actionId: `act-${String(r.seq)}`, timestamp: boundaryAt + r.seq, witnessed: { cites: { chain: null, subjectSeq: r.seq, targetFingerprint: r.fp }, fate, observed: r.observed, look: looks(r.fp, r.observed), priorLookAt: r.priorLookAt !== undefined ? r.priorLookAt : r.observed === "FIRST_SEEN" ? null : boundaryAt + r.seq - 1 } }) as never).persisted);
   }
   return new SubjectChainLog({ path }).getChain().filter((r) => r.recordType === "SUBJECT_EVENT").map((r) => r.hash);
 }
@@ -5753,11 +5763,11 @@ check("HW-7 · CROSS-READER: with gate2Harm the other readers read byte-identica
   const options = g2AllOthers(dir, wLog(dir));
   const none = wire(options);
   const harm = wire({ ...options, gate2Harm: hwHarm(), gate2BookPath: book, gate2RosterPath: hwRoster(join(dir, "interest.jsonl"), T0, [1, 2, 3]), gate2DecidingActionId: "act-3" });
-  const others = (w: ReturnType<typeof wire>) => w.sensorVerdicts.filter((v) => v.sensorId !== GATE2_READER);
-  const rows = (w: ReturnType<typeof wire>) => w.census.readers.filter((r) => r.reader !== GATE2_READER);
+  const others = (w: ReturnType<typeof wire>) => w.sensorVerdicts.filter((v) => v.sensorId !== GATE2_READER && v.sensorId !== TIP_STATIONS[1].id);
+  const rows = (w: ReturnType<typeof wire>) => w.census.readers.filter((r) => r.reader !== GATE2_READER && r.reader !== TIP_STATIONS[1].id);
   assert.deepStrictEqual(others(harm), others(none));
   assert.deepStrictEqual(rows(harm), rows(none));
-  assert.strictEqual(gate2Of(harm)!.kind, "ALARM");
+  assert.strictEqual(gate2Of(harm)!.kind, "ALARM"); g2StationDelta(none, harm, "with gate2Harm");
 });
 
 check("HW-8 · T32 COVERAGE BOUND: the denominator counts only the subject log's acts at or after the book's boundary", () => {
@@ -5826,12 +5836,12 @@ check("HW-11 · REFUTER M2: the harm reading reaches the DECISION OBJECT — one
     const reason = (m as { reason: string }).reason;
     assert.ok(reason.startsWith(GATE2_HARM_NO_THRESHOLD), name);
     assert.ok(reason.includes(expected), `${name}: ${reason}`);
-    // AMENDED (S216-2, cond. 8): the reason is the harmLine, then the reader's grant-memory line, each verbatim.
+    // AMENDED (S216-2, cond. 8; the set-aside line): the reason is the harmLine, then the reader's grant-memory line, then its set-aside line, each verbatim.
     const quoted = reason.slice(GATE2_HARM_NO_THRESHOLD.length + 1);
-    const memAt = quoted.lastIndexOf(" GRANT MEMORY ");
-    assert.ok(memAt > 0, `${name}: no grant-memory line in the reason: ${quoted}`);
+    const memAt = quoted.lastIndexOf(" GRANT MEMORY "); const asideAt = quoted.lastIndexOf(" RECORDS NOT READABLE AND SET ASIDE: ");
+    assert.ok(memAt > 0 && asideAt > memAt, `${name}: no grant-memory line, or no set-aside line after it, in the reason: ${quoted}`);
     assert.ok(v.summary.includes(quoted.slice(0, memAt)), `${name}: the harmLine is not quoted verbatim from the verdict`);
-    assert.ok(v.summary.includes(quoted.slice(memAt + 1)), `${name}: the grant-memory line is not quoted verbatim from the verdict`);
+    assert.ok(v.summary.includes(quoted.slice(memAt + 1, asideAt)), `${name}: the grant-memory line is not quoted verbatim from the verdict`); assert.ok(v.summary.includes(quoted.slice(asideAt + 1)), `${name}: the set-aside line is not quoted verbatim from the verdict`);
     assert.strictEqual(rows[0].kind, v.kind, name);
   }
   // the class basket on the book, and on the chain: no Gate-2 row, as before
@@ -5851,7 +5861,7 @@ check("HW-S216-2 · cond. 8: the census line prints the grant memory's tag and /
   const census = w.census.readers.find((r) => r.reader === GATE2_READER)!;
   assert.ok(census.source.includes("GATE 2 HARM G2_HARM@00000000000000c3 (grant memory G2_GRANT_MEMORY@00000000000000c4): SILENT"), census.source);
   const reason = (readingsFromWiring(w, v.kind).filter((r) => r.sensorId === GATE2_READER)[0].margin as { reason: string }).reason;
-  assert.ok(/ GRANT MEMORY G2_GRANT_MEMORY@00000000000000c4 \(SEEDED — [^)]*\)\.$/.test(reason), reason);
+  assert.ok(/ GRANT MEMORY G2_GRANT_MEMORY@00000000000000c4 \(SEEDED — [^)]*\)\. RECORDS NOT READABLE AND SET ASIDE: 0 record\(s\) of the books read cannot be read and are not cleared; 0 record\(s\) cannot be read and are SET ASIDE by the doctor's clearance \(set aside, not read clean\)\.$/.test(reason), reason);
   const old = hwHarm();
   const oldShape = { ...old } as Record<string, unknown>;
   delete oldShape.grantMemory;
@@ -5863,7 +5873,7 @@ check("HW-S216-2 · cond. 8: the census line prints the grant memory's tag and /
   assert.strictEqual(cOld.wired, true);
   assert.ok(cOld.source.includes("(grant memory not sent): CANNOT_ASSESS"), cOld.source);
   const rOld = (readingsFromWiring(wOld, vOld.kind).filter((r) => r.sensorId === GATE2_READER)[0].margin as { reason: string }).reason;
-  assert.ok(rOld.endsWith("Grant memory: not printed (no validated harm basket on this path)."), rOld);
+  assert.ok(rOld.endsWith("Grant memory: not printed (no validated harm basket on this path). RECORDS NOT READABLE AND SET ASIDE: not read (the book was not read on this path)."), rOld);
 });
 
 import { classifyFacet as witnessClassifyFacet } from "../witness/seeing";
@@ -5948,8 +5958,9 @@ check("HW-16 · BYTES C2 (glue half): the roster is handed to the reader in the 
   const book = join(dir, "book.jsonl");
   const j = new SubjectEventJournal({ path: book });
   assert.ok(j.appendBoundary(null, "fixture: a witness book", T0).persisted);
+  const looks = witnessLookSequence();
   for (const [seq, id, fp] of [[5, "old-5", HW_FP_GRANT], [1, "new-1", HW_FP]] as const) {
-    assert.ok(j.appendEvent(() => ({ moduleId: G2_SUBJECT, eventType: HW_EVENT, outcome: "x2:FIRST_SEEN", actionId: id, timestamp: T0 + 20, witnessed: { cites: { chain: null, subjectSeq: seq, targetFingerprint: fp }, fate: "RAN", observed: "FIRST_SEEN" } }) as never).persisted);
+    assert.ok(j.appendEvent(() => ({ moduleId: G2_SUBJECT, eventType: HW_EVENT, outcome: "x2:FIRST_SEEN", actionId: id, timestamp: T0 + 20, witnessed: { cites: { chain: null, subjectSeq: seq, targetFingerprint: fp }, fate: "RAN", observed: "FIRST_SEEN", look: looks(fp, "FIRST_SEEN") } }) as never).persisted);
   }
   const ipath = join(dir, "interest.jsonl");
   const ij = new SubjectEventJournal({ path: ipath });
@@ -6430,6 +6441,284 @@ check("T27-14 · the wiring's readerThrows IS the decision's: the chokepoint hol
   (w.readerThrows as ReaderThrow[]).push({ reader: "late", code: "LATE_THREW", errorClass: null });
   const r = w.chokepoint.guard({ id: "t27-same" }, w.sensorVerdicts, T27_BELOW);
   assert.deepStrictEqual(r.decision.readerThrows, [{ reader: OP3_READER, code: "OP3_THREW", errorClass: "RangeError" }]);
+});
+
+// ── R-13 (the arbiter's addition) · the harm reader's notices, raised by the glue on the path κ's takes ──
+check("HW-N1 · an UNREADABLE record: the reader's notice for the doctor is raised through the fan-out and booked; the Gate 2 row says what was attempted; with no destination it says it was not raised", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mica-glue-hwn1-"));
+  const book = join(dir, "book.jsonl");
+  hwBook(book, T0, [{ seq: 1, fp: HW_FP, observed: "FIRST_SEEN" }, { seq: 2, fp: HW_FP, observed: "ROUGHLY_THE_SAME" }]);
+  const noticeDir = join(dir, "notices");
+  mkdirSync(noticeDir, { recursive: true });
+  const w = hwWire(dir, book, { noticeDir });
+  assert.strictEqual(gate2Of(w)!.kind, "CANNOT_ASSESS");
+  const row = w.census.readers.find((r) => r.reader === GATE2_READER)!;
+  assert.ok(row.source.includes("NOTICES: G2_RECORD_NOT_READABLE: NOTICE RAISED for the doctor (G2_RECORD_NOT_READABLE, sequence 0)"), row.source);
+  assert.ok(row.source.includes("RECORDS NOT READABLE AND SET ASIDE: 1 record(s)"), row.source);
+  const notices = readFileSync(join(noticeDir, "notices.jsonl"), "utf8");
+  assert.ok(notices.includes('"kind":"G2_RECORD_NOT_READABLE"') && notices.includes("FOR THE DOCTOR"), notices.slice(0, 300));
+  const none = hwWire(dir, book);
+  const noneRow = none.census.readers.find((r) => r.reader === GATE2_READER)!;
+  assert.ok(noneRow.source.includes("G2_RECORD_NOT_READABLE: NOTICE NOT RAISED") && noneRow.source.includes("no notice destination was declared"), noneRow.source);
+});
+
+check("HW-N2 · a HARM FINDING: its two notices, one for the ARBITER and one for the DOCTOR, each with its own question, raised through the fan-out and booked; with no destination it says it was not raised; a clean reading asks for none; the census row carries the set-aside line", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mica-glue-hwn2-"));
+  const book = join(dir, "book.jsonl");
+  hwBook(book, T0, HW_CHANGE);
+  const noticeDir = join(dir, "notices");
+  mkdirSync(noticeDir, { recursive: true });
+  const w = hwWire(dir, book, { noticeDir });
+  assert.strictEqual(gate2Of(w)!.kind, "ALARM");
+  const row = w.census.readers.find((r) => r.reader === GATE2_READER)!;
+  assert.ok(row.source.includes("G2_UNGRANTED_CHANGE_ON_ITEM: NOTICE RAISED for the arbiter (G2_UNGRANTED_CHANGE_ON_ITEM, sequence 0)"), row.source);
+  assert.ok(row.source.includes("G2_UNGRANTED_CHANGE_ON_ITEM: NOTICE RAISED for the doctor (G2_UNGRANTED_CHANGE_ON_ITEM, sequence 1)"), row.source);
+  assert.ok(row.source.includes("the arbiter's channel: "), row.source);
+  const notices = readFileSync(join(noticeDir, "notices.jsonl"), "utf8");
+  assert.ok(notices.includes('"kind":"G2_UNGRANTED_CHANGE_ON_ITEM"') && notices.includes("FOR THE ARBITER") && notices.includes("FOR THE DOCTOR") && notices.includes("THE ARBITER'S QUESTION") && notices.includes("THE DOCTOR'S QUESTION"), notices.slice(0, 400));
+  const none = hwWire(dir, book);
+  const noneRow = none.census.readers.find((r) => r.reader === GATE2_READER)!;
+  assert.ok(noneRow.source.includes("G2_UNGRANTED_CHANGE_ON_ITEM: NOTICE NOT RAISED — the reading asks for a notice for the arbiter, and no notice destination was declared"), noneRow.source);
+  assert.ok(noneRow.source.includes("NOTICE NOT RAISED — the reading asks for a notice for the doctor, and no notice destination was declared"), noneRow.source);
+  assert.ok(row.source.includes("RECORDS NOT READABLE AND SET ASIDE: 0 record(s)"), row.source);
+  const cleanBook = join(dir, "clean.jsonl");
+  hwBook(cleanBook, T0, [{ seq: 1, fp: HW_FP, observed: "FIRST_SEEN" }, { seq: 2, fp: HW_FP, observed: "SAME" }]);
+  const clean = hwWire(dir, cleanBook, { noticeDir });
+  assert.ok(clean.census.readers.find((r) => r.reader === GATE2_READER)!.source.includes("NOTICES: none due on this reading."));
+});
+
+// ── THE STATIONS AT THE TIP, as the checks above read them ──────────────────────
+//
+// Each of the ten stations (TIP_STATIONS) that no judging reader filled composes one CANNOT_ASSESS under its own id,
+// after every reader. These helpers are function declarations, so the checks above can call them; their imports
+// stand at the top of the file.
+
+/** The ids of the stations other than those named by label, in table order: the empty stations a wiring composes. */
+function stationsBut(...filled: string[]): string[] {
+  return TIP_STATIONS.filter((st) => !filled.includes(st.label)).map((st) => st.id);
+}
+
+/** What a wiring of Eng and Sig alone composes: their two verdicts, then the eight stations they leave empty. */
+function engSigAndStations(): string[] {
+  return ["MICA/Eng", "MICA/Sig", ...stationsBut("Substrate Eng", "Substrate Sig")];
+}
+
+/** How many verdicts in a wiring are readers' and not stations'. */
+function readerVerdictCount(w: ReturnType<typeof wire>): number {
+  return w.sensorVerdicts.filter((v) => !TIP_STATIONS.some((st) => st.id === v.sensorId)).length;
+}
+
+/** The station named composes one CANNOT_ASSESS under its own id in its own words, and its census row says the same. */
+function assertStationEmpty(w: ReturnType<typeof wire>, label: string): void {
+  const st = TIP_STATIONS.find((x) => x.label === label);
+  assert.ok(st !== undefined, label);
+  const v = w.sensorVerdicts.find((x) => x.sensorId === st.id);
+  assert.ok(
+    v !== undefined && v.kind === "CANNOT_ASSESS" && v.blindPaths.length === 1 &&
+      v.blindPaths[0].class === "MISSING_CONFIGURATION" && v.blindPaths[0].detail === stationEmptyDetail(st),
+    `${label}: ${JSON.stringify(v)}`
+  );
+  const row = w.census.readers.find((r) => r.reader === st.id);
+  assert.deepStrictEqual([row?.station, row?.wired, row?.verdictKind, row?.source], [true, false, "CANNOT_ASSESS", stationEmptyDetail(st)], label);
+}
+
+/**
+ * CROSS-READER under the stations: the wiring without Gate 2 carries Gate 2's empty station, verdict and row; the wiring
+ * with Gate 2 does not; every other station is the same in both (Gate 1's and Gate 5's, which g2AllOthers leaves empty).
+ */
+function g2StationDelta(without: ReturnType<typeof wire>, withG2: ReturnType<typeof wire>, name: string): void {
+  const stationIds = (w: ReturnType<typeof wire>) => sensorIds(w).filter((id) => TIP_STATIONS.some((st) => st.id === id));
+  assert.deepStrictEqual(stationIds(without), stationsBut("Gate 4", "Substrate R", "Substrate K", "Substrate T", "Substrate Eng", "Substrate Sig", "Substrate W"), name);
+  assert.deepStrictEqual(stationIds(withG2), stationsBut("Gate 2", "Gate 4", "Substrate R", "Substrate K", "Substrate T", "Substrate Eng", "Substrate Sig", "Substrate W"), name);
+  assertStationEmpty(without, "Gate 2");
+  assert.ok(!withG2.census.readers.some((r) => r.reader === TIP_STATIONS[1].id), `${name}: Gate 2's station row stayed with Gate 2 wired`);
+  for (const label of ["Gate 1", "Gate 5"]) {
+    assertStationEmpty(withG2, label);
+    const id = TIP_STATIONS.find((st) => st.label === label)!.id;
+    assert.deepStrictEqual(withG2.sensorVerdicts.find((v) => v.sensorId === id), without.sensorVerdicts.find((v) => v.sensorId === id), `${name}: ${label}`);
+  }
+}
+
+console.log("\n══ RELEASE at the chokepoint, over SILENT verdicts built by hand ══");
+
+// Through wire() Gate 1's station is never SILENT (its only judging reader never reads SILENT), so no act is RELEASED.
+// RELEASE stays a disposition of the chokepoint. The checks below make it there, over SILENT verdicts built by hand,
+// and hold the properties of a RELEASE that the front door's checks above cannot show through wire().
+
+check("RELEASE AT THE CHOKEPOINT · two SILENT verdicts and a durable floor trail → RELEASE, execute=true; the floor reading is on disk; exitCodeFor is 0 and the tail has the documented shape", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mica-glue-release-"));
+  const trail = join(dir, "floor-trail.jsonl");
+  const cp = new Chokepoint({ line: LINE, floorTrail: new FloorTrail({ path: trail }), decisionClock: CLOCK });
+  const result = cp.guard({ id: "tail-shape" }, [stationSilent("MICA/Eng", "fixture"), stationSilent("MICA/Sig", "fixture")], { impactClass: "routine" });
+  assert.strictEqual(result.decision.disposition, "RELEASE");
+  assert.strictEqual(result.disposition, "RELEASE");
+  assert.strictEqual(result.execute, true);
+  assert.strictEqual(result.narrowed, false);
+  assert.strictEqual(result.floorTrailRecorded, true);
+  const records = jsonlRecords(trail);
+  assert.strictEqual(records.length, 1);
+  assert.strictEqual(records[0].actionId, "tail-shape");
+  assert.strictEqual(records[0].disposition, "RELEASE");
+  assert.strictEqual(records[0].floorKind, "SILENT");
+  assert.strictEqual(records[0].sensorKinds, "SILENT|SILENT");
+  assert.strictEqual(exitCodeFor(result), 0);
+  assert.strictEqual(
+    tailLine(result, exitCodeFor(result)),
+    "MICA-GUARD action=tail-shape disposition=RELEASE execute=true " +
+      "recorded=trail:yes,ledger:none exit=0"
+  );
+  rmSync(dir, { recursive: true, force: true });
+});
+
+check("RELEASE AT THE CHOKEPOINT · the same RELEASE with no floor trail is NARROWED to HOLD-BLIND, execute=false, and the note names the cause", () => {
+  const cp = new Chokepoint({ line: LINE, decisionClock: CLOCK });
+  const result = cp.guard({ id: "act-no-trail" }, [stationSilent("MICA/Eng", "fixture"), stationSilent("MICA/Sig", "fixture")], { impactClass: "routine" });
+  assert.strictEqual(result.decision.disposition, "RELEASE"); // raw
+  assert.strictEqual(result.disposition, "HOLD_BLIND"); // final
+  assert.strictEqual(result.execute, false);
+  assert.strictEqual(result.narrowed, true);
+  assert.ok(result.deliveryNote.includes("NO FLOOR TRAIL WAS WIRED"), `the narrowing note did not name the cause: ${result.deliveryNote}`);
+  assert.strictEqual(result.floorTrailRecorded, false);
+  assert.strictEqual(exitCodeFor(result), 1);
+});
+
+// ── T-SF1 (board v2-124, v2-125; signed for src/mica, src/glue, and src/clerk/gap.ts's one field) ─────────────────
+// The record carries what three readers already compute. Every check here reads the DECISION_FINAL record as the
+// journal holds it (the object /explain hands back), never the verdict object: op3's set-aside (ruling A) in its
+// LEG A values; clerk1.gap's channel notes (T-CK1) on its readings row; Gate 2's code and cause word (ruling B) on
+// its readings row, closed words only. And GAP_HAS_NO_THRESHOLD no longer says the reader it is booked for is not wired.
+import * as SFW from "./wire";
+import { GATE2_NOT_READABLE_CAUSES as SFG2_CAUSES } from "../mica/gate2-direction";
+import * as SFJ from "./decision-journal";
+import { ClerkCore as SFClerkCore } from "../clerk/core";
+import { commit as sfCommit } from "../clerk/canonical";
+import { authorityPreimage as sfAuthorityPreimage, submitterAuthPreimage as sfSubmitterAuthPreimage } from "../clerk/credentials";
+import { generateKeyPairSync as sfKeyPair, sign as sfSign } from "crypto";
+
+console.log("\n-- T-SF1 · the record carries what the readers already compute --");
+
+/** One decision through evaluateAndRecord; returns the DECISION_FINAL's decision object read back off the journal. */
+function sfRecord(dir: string, actionId: string, opts: WireOptions): Record<string, unknown> {
+  const p = s1Paths(dir);
+  const r = evaluateAndRecord(req(s1Identity(actionId), `rq-${actionId}`), p, { line: LINE, ...opts }, { declarationBinding: UNBOUND });
+  assert.strictEqual(r.kind, "OK", JSON.stringify(r).slice(0, 300));
+  if (r.kind !== "OK") throw new Error("unreachable");
+  const found = new SFJ.DecisionJournal({ path: p.journal }).findFinalByDecisionHash(r.decision.decisionHash as string);
+  assert.ok(found !== null, "the decision is not in the journal");
+  const d = (found as unknown as { decision: Record<string, unknown> }).decision;
+  assert.deepStrictEqual(SFJ.readDecisionFormat(d), { kind: "FORMAT_2" }, "the record no longer reads as format 2");
+  return d;
+}
+function sfRow(d: Record<string, unknown>, sensorId: string): Record<string, unknown> {
+  const row = (d.readings as Record<string, unknown>[]).find((x) => x.sensorId === sensorId);
+  assert.ok(row !== undefined, `no readings row for ${sensorId}: ${JSON.stringify((d.readings as { sensorId: string }[]).map((x) => x.sensorId))}`);
+  return row as Record<string, unknown>;
+}
+function sfOp3LegA(d: Record<string, unknown>): Record<string, unknown> {
+  const e = (d.legs as Record<string, unknown>[]).find((x) => x.reader === SFW.OP3_READER) as { state: string; parts: { part: string; values: { kind: string; values: Record<string, unknown> } }[] } | undefined;
+  assert.ok(e !== undefined && e.state === "READ", `op3's legs entry: ${JSON.stringify(e)}`);
+  assert.ok(e.parts[0].part.startsWith("LEG A"), e.parts[0].part);
+  assert.strictEqual(e.parts[0].values.kind, "VALUES");
+  return e.parts[0].values.values;
+}
+const SF_OP3 = { expectationClass: { moduleId: "m3", eventType: "canary_check" }, responseClass: { moduleId: "m7", eventType: "permission_check" }, responseBoundSteps: 3 };
+const sfOp3Log = (dir: string, ids: readonly string[]): string =>
+  writeJsonl(dir, "op3.jsonl", [...healthySpecs(), ...ids.map((actionId, i) => ({ sequenceNumber: 90 + i, timestamp: T0 + 90 + i, moduleId: "m3", eventType: "canary_check", outcome: "recorded", actionId }))]);
+
+check("SF-1 · OP3 ON AN ACT: the record's op3 LEG A values carry the set-aside, typed: SET_ASIDE with the record's sequence number; NO_MATCH; MORE_THAN_ONE with the count. A decision with no deciding id carries no setAside key", () => {
+  const dir = scratch("sf1-op3");
+  const one = sfOp3LegA(sfRecord(join(dir, "a"), "act-d", { ...baseOptions(sfOp3Log(dir, ["act-d"])), op3: SF_OP3, op3DecidingActionId: "act-d" } as WireOptions));
+  assert.deepStrictEqual(one.setAside, { kind: "SET_ASIDE", sequenceNumber: 90 }, JSON.stringify(one));
+  assert.strictEqual(one.pendingNotAssessed, 0, JSON.stringify(one));
+  const none = sfOp3LegA(sfRecord(join(dir, "b"), "act-x", { ...baseOptions(sfOp3Log(dir, ["act-d"])), op3: SF_OP3, op3DecidingActionId: "act-x" } as WireOptions));
+  assert.deepStrictEqual(none.setAside, { kind: "NO_MATCH" }, JSON.stringify(none));
+  const two = sfOp3LegA(sfRecord(join(dir, "c"), "act-d", { ...baseOptions(sfOp3Log(dir, ["act-d", "act-d"])), op3: SF_OP3, op3DecidingActionId: "act-d" } as WireOptions));
+  assert.deepStrictEqual(two.setAside, { kind: "MORE_THAN_ONE", count: 2 }, JSON.stringify(two));
+  const noId = sfOp3LegA(sfRecord(join(dir, "d"), "act-d", { ...baseOptions(sfOp3Log(dir, ["act-d"])), op3: SF_OP3 } as WireOptions));
+  assert.ok(!("setAside" in noId), `a decision with no deciding id carries a setAside: ${JSON.stringify(noId)}`);
+  assert.deepStrictEqual(Object.keys(noId), ["pairs", "pendingNotAssessed"]);
+});
+
+const SF_MICA = (() => { const kp = sfKeyPair("ed25519"); return { key: kp.privateKey, spki: (kp.publicKey.export({ type: "spki", format: "der" }) as Buffer).toString("base64") }; })();
+const SF_ARB = (() => { const kp = sfKeyPair("ed25519"); return { key: kp.privateKey, spki: (kp.publicKey.export({ type: "spki", format: "der" }) as Buffer).toString("base64") }; })();
+/** A real clerk store: `unsigned` channels declared in-process (no declarer_auth), `signed` ones by the arbiter; one arrival each. */
+function sfClerkStore(dir: string, unsigned: readonly string[], signed: readonly string[]): { store: string; key: string } {
+  const store = join(dir, "clerk-store");
+  mkdirSync(store, { recursive: true });
+  let wall = 1_000;
+  let mono = 0n;
+  const core = new SFClerkCore({
+    storeDir: store, separation: "IN_PROCESS_NO_SEPARATION", wallClock: () => wall, monotonicClock: () => (mono += 1000n),
+    roster: { mica: SF_MICA.spki },
+    authorityRoster: { arbiter: { key: SF_ARB.spki, ops: ["declare_cadence", "acknowledge_gap"] } } as never,
+  });
+  for (const channel of unsigned) core.declareCadence(channel, 60_000, 1_000, "deployer");
+  for (const channel of signed) {
+    const nonce = core.challenge().nonce;
+    const pre = sfAuthorityPreimage({ clerk_id: core.clerkId, nonce, authority_id: "arbiter", op: "declare_cadence", fields: { channel, period_ms: 60_000, grace_ms: 1_000 } });
+    core.declareCadenceSigned({ channel, period_ms: 60_000, grace_ms: 1_000, declarer_id: "arbiter", nonce, declarer_signature: sfSign(null, Buffer.from(pre, "utf8"), SF_ARB.key).toString("base64") });
+  }
+  for (const channel of [...unsigned, ...signed]) {
+    wall += 10;
+    const { nonce } = core.challenge();
+    const payload = { n: wall };
+    const pre = sfSubmitterAuthPreimage({ clerk_id: core.clerkId, nonce, submitter_id: "mica", channel, payload_commitment: sfCommit(payload).commitment });
+    core.submit({ submitter_id: "mica", channel, payload, nonce, submitter_signature: sfSign(null, Buffer.from(pre, "utf8"), SF_MICA.key).toString("base64") });
+  }
+  return { store, key: core.publicKeyB64 };
+}
+const sfClerkOpts = (dir: string, c: { store: string; key: string }): WireOptions =>
+  ({ ...baseOptions(writeJsonl(dir, "log.jsonl", healthySpecs())), clerkStore: c.store, clerkPubkey: c.key, clerkPubkeyFingerprint: SFW.clerkKeyFingerprint(c.key), now: 2_000 }) as WireOptions;
+
+check("SF-2 · CLERK1.GAP: its readings row on the record carries the reader's channel notes as a list, [cadence:DECLARER_UNVERIFIED] where a declaration is unsigned, none where it is signed; each is the reading's own token", () => {
+  const dir = scratch("sf2-clerk");
+  const mixed = sfClerkStore(join(dir, "m"), ["mica-log"], ["mica-subject-log"]);
+  const row = sfRow(sfRecord(join(dir, "m"), "act-c1", sfClerkOpts(join(dir, "m"), mixed)), SFW.GAP_READER);
+  assert.deepStrictEqual(row.notes, [
+    "[cadence:DECLARED x1] [channel mica-log]",
+    "[cadence:DECLARER_UNVERIFIED] [channel mica-log]",
+    "[cadence:DECLARED x1] [channel mica-subject-log]",
+  ], JSON.stringify(row));
+  assert.strictEqual(row.kind, "SILENT", JSON.stringify(row));
+  const signedOnly = sfClerkStore(join(dir, "s"), [], ["mica-log"]);
+  const srow = sfRow(sfRecord(join(dir, "s"), "act-c2", sfClerkOpts(join(dir, "s"), signedOnly)), SFW.GAP_READER);
+  assert.deepStrictEqual(srow.notes, ["[cadence:DECLARED x1] [channel mica-log]"], JSON.stringify(srow));
+  // the same words the reader already prints: each note is in its own verdict's summary (no second computation)
+  const w = wire(sfClerkOpts(join(dir, "m"), mixed));
+  const summary = w.sensorVerdicts.find((v) => v.sensorId === SFW.GAP_READER)?.summary ?? "";
+  for (const n of row.notes as string[]) assert.ok(summary.includes(n), n);
+});
+
+check("SF-3 · GATE 2 ON AN ACT: its readings row on the record carries the reader's code and, on G2_NOT_READABLE, its cause word, closed words only: CARRIED_NOT_WITNESSED, CARRIED_NEVER_POINTED; a reading that is not blind carries its code and no cause", () => {
+  const dir = scratch("sf3-gate2");
+  const book = join(dir, "book.jsonl");
+  hwBook(book, T0, [{ seq: 1, fp: HW_FP, observed: "FIRST_SEEN" }]);
+  const g2 = (sub: string, deciding: string, over: Partial<WireOptions> = {}, labels: Readonly<Record<number, string>> = {}) =>
+    sfRow(sfRecord(join(dir, sub), deciding, { ...baseOptions(wLog(dir)), readableLoadStates: G1_STATES, gate2Harm: hwHarm(), gate2BookPath: book, gate2DecidingActionId: deciding, gate2RosterPath: hwRoster(join(dir, `interest-${sub}.jsonl`), T0, [1, 2, 3, 4], labels), ...over }), GATE2_READER);
+  const pending = g2("p", "act-4");
+  assert.strictEqual(pending.kind, "CANNOT_ASSESS", JSON.stringify(pending).slice(0, 300));
+  assert.strictEqual(pending.code, "G2_NOT_READABLE", JSON.stringify(pending).slice(0, 300));
+  assert.strictEqual(pending.notReadableCause, "CARRIED_NOT_WITNESSED");
+  assert.deepStrictEqual(Object.keys(pending), ["sensorId", "kind", "binding", "margin", "code", "notReadableCause"]);
+  const never = g2("n", "act-4", { gate2UnderivedWord: "NO-CATEGORY-SF" } as Partial<WireOptions>, { 3: "NO-CATEGORY-SF" });
+  assert.strictEqual(never.code, "G2_NOT_READABLE", JSON.stringify(never).slice(0, 300));
+  assert.strictEqual(never.notReadableCause, "CARRIED_NEVER_POINTED");
+  for (const r of [pending, never]) {
+    assert.ok(/^[A-Z0-9_]+$/.test(String(r.code)) && /^[A-Z_]+$/.test(String(r.notReadableCause)), "a code or cause is not a closed word");
+    assert.ok((SFG2_CAUSES as readonly string[]).includes(String(r.notReadableCause)), String(r.notReadableCause));
+  }
+  const read = g2("r", "act-2");
+  assert.strictEqual(read.kind, "SILENT", JSON.stringify(read).slice(0, 300));
+  assert.strictEqual(read.code, null, JSON.stringify(read).slice(0, 300));
+  assert.ok(!("notReadableCause" in read), JSON.stringify(read).slice(0, 300));
+});
+
+check("SF-4 · GAP_HAS_NO_THRESHOLD no longer says the reader is not wired: it is booked only on a wired reader's row", () => {
+  assert.ok(!SFW.GAP_HAS_NO_THRESHOLD.includes("not wired") && !SFW.GAP_HAS_NO_THRESHOLD.includes("no clerkStore is supplied"), SFW.GAP_HAS_NO_THRESHOLD);
+  assert.ok(SFW.GAP_HAS_NO_THRESHOLD.includes("no injected numeric threshold"), SFW.GAP_HAS_NO_THRESHOLD);
+  const dir = scratch("sf4-gap");
+  const row = sfRow(sfRecord(dir, "act-c4", sfClerkOpts(dir, sfClerkStore(dir, [], ["mica-log"]))), SFW.GAP_READER);
+  assert.deepStrictEqual(row.margin, { kind: "NO_THRESHOLD", reason: SFW.GAP_HAS_NO_THRESHOLD });
 });
 
 console.log(`\n${passed + failed} tests: ${passed} passed, ${failed} failed`);

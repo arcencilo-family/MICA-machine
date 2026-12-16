@@ -91,7 +91,13 @@ const root = mkdtempSync(join(tmpdir(), "mica-snap-"));
 let counter = 0;
 const T0 = 1_700_000_000_000;
 const GATE: readonly string[] = ["LOADED_VERIFIED"];
-const LINE: StakesLine = { classes: ["trivial", "low", "medium", "high", "critical"], holdAtOrAbove: "medium" };
+// `passWhileBlind` declares that the fixture reader "s" may be blind on "trivial" and "low" acts; with nothing declared
+// only "trivial" would pass while it cannot read.
+const LINE: StakesLine = {
+  classes: ["trivial", "low", "medium", "high", "critical"],
+  holdAtOrAbove: "medium",
+  passWhileBlind: { s: ["trivial", "low"] },
+};
 
 interface Spec { eventType: string; outcome: string; moduleId?: string; timestamp?: number }
 function appendAll(log: MicaFixtureLog, specs: readonly Spec[]): void {

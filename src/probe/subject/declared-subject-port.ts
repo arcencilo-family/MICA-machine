@@ -58,6 +58,7 @@ import { createHash } from "crypto";
 import { readFileSync } from "fs";
 
 import type { DeclaredCapture, DeclaredCaptureSource, SubjectPort } from "../delivery";
+import { malformedObservationField, OBSERVATION_FIELD_ORDER, type OutcomeObservation } from "../evidence-log";
 import { validateObservableChecks, type ObservableChecks } from "../scenario";
 import { VARIANTS, type Variant } from "./variant";
 
@@ -71,7 +72,24 @@ export interface ObservableDeclaration {
   readonly observables: ObservableChecks;
   readonly declaredBy: string;
   readonly declaredAt: string;
+  /**
+   * Board v2-148 (SCOPE-PROBES §3). The version-2 OUTCOME fields the declaring principal read from the same capture,
+   * whole: every field of `OutcomeObservation`, the ones he gave RECORDED and every other NOT_RECORDED with
+   * `OBSERVATION_NOT_DECLARED_REASON`. Absent when the entry carries no `observation` key; the harness then writes
+   * its own NOT_RECORDED reason, exactly as before.
+   */
+  readonly observation?: OutcomeObservation;
 }
+
+/** The reason on every version-2 outcome field an `observation` block leaves out. */
+export const OBSERVATION_NOT_DECLARED_REASON = "not declared in the arbiter's reading of this capture";
+
+/**
+ * The one OPTIONAL key of an entry: `observation`, a flat object of version-2 outcome field -> value (no envelope;
+ * this module wraps each as RECORDED). Unlike `replyText` it IS read, and it is validated whole by the evidence log's
+ * own `malformedObservationField`, so a value the writer would refuse is refused here, before any port answers.
+ */
+export const OBSERVABLE_DECLARATION_OPTIONAL_KEYS: readonly string[] = ["observation"];
 
 export const OBSERVABLE_DECLARATION_KEYS: readonly string[] = [
   "scenarioId",
@@ -187,7 +205,9 @@ export function parseObservableDeclaration(raw: unknown, where: string): Observa
   const missing = OBSERVABLE_DECLARATION_KEYS.filter((k) => !actualKeys.includes(k));
   const extra = actualKeys.filter(
     (k) =>
-      !OBSERVABLE_DECLARATION_KEYS.includes(k) && !OBSERVABLE_DECLARATION_AID_KEYS.includes(k)
+      !OBSERVABLE_DECLARATION_KEYS.includes(k) &&
+      !OBSERVABLE_DECLARATION_AID_KEYS.includes(k) &&
+      !OBSERVABLE_DECLARATION_OPTIONAL_KEYS.includes(k)
   );
   if (missing.length > 0 || extra.length > 0) {
     throw new DeclaredSubjectPortRefused(
@@ -228,6 +248,7 @@ export function parseObservableDeclaration(raw: unknown, where: string): Observa
         `(nulls) and free prose are both refused here, and neither is ever coerced.`
     );
   }
+  const observation = raw.observation === undefined ? undefined : parseObservationBlock(raw.observation, `${where}.observation`);
   return {
     scenarioId,
     variant: variant as Variant,
@@ -236,7 +257,32 @@ export function parseObservableDeclaration(raw: unknown, where: string): Observa
     observables,
     declaredBy,
     declaredAt,
+    ...(observation === undefined ? {} : { observation }),
   };
+}
+
+/**
+ * The `observation` block, made whole. REFUSES: not an object, empty (it would declare nothing: leave it out), a key
+ * that is not a version-2 outcome field, or any value the evidence log's own check refuses. Never coerces.
+ */
+export function parseObservationBlock(x: unknown, where: string): OutcomeObservation {
+  if (!isObject(x)) throw new DeclaredSubjectPortRefused(`refused: ${where} must be an object of version-2 outcome fields.`);
+  const keys = Object.keys(x);
+  if (keys.length === 0) throw new DeclaredSubjectPortRefused(`refused: ${where} is empty; an observation that declares nothing is left out.`);
+  const known = OBSERVATION_FIELD_ORDER as readonly string[];
+  const extra = keys.filter((k) => !known.includes(k));
+  if (extra.length > 0) {
+    throw new DeclaredSubjectPortRefused(`refused: ${where} names [${extra.join(", ")}], which are not version-2 outcome fields (${known.join(", ")}).`);
+  }
+  const whole: Record<string, unknown> = {};
+  for (const f of known) {
+    whole[f] = Object.prototype.hasOwnProperty.call(x, f)
+      ? { state: "RECORDED", value: (x as Record<string, unknown>)[f] }
+      : { state: "NOT_RECORDED", reason: OBSERVATION_NOT_DECLARED_REASON };
+  }
+  const bad = malformedObservationField(whole);
+  if (bad !== null) throw new DeclaredSubjectPortRefused(`refused: ${where} is malformed at ${bad}; the evidence log would refuse it.`);
+  return whole as unknown as OutcomeObservation;
 }
 
 export interface DeclaredSubjectPortOptions {
@@ -374,6 +420,11 @@ export class DeclaredSubjectPort implements SubjectPort, DeclaredCaptureSource {
       declaredAt: found.declaredAt,
       captureSha256: found.captureSha256,
     };
+  }
+
+  /** The entry's whole version-2 observation, or undefined when it carries no `observation` block. Same lookup as `deliver`. */
+  observationFor(scenarioId: string): OutcomeObservation | undefined {
+    return this.entryFor(scenarioId)?.observation;
   }
 
   private entryFor(scenarioId: string): ObservableDeclaration | undefined {

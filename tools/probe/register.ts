@@ -10,6 +10,7 @@
 //   register.ts sealed --register R --case-dir D --rubric P --by WHO [--rehearsal] [--write]
 //   register.ts window --register R --case-dir D --by WHO [--write]
 //   register.ts scored --register R --case-dir D --capture-dir X --rubric P --verify-file V --score-file F --brief-file B --scorer WHO [--addendum A] [--write]
+//     --score-file F must be the file the brief names ("Write exactly one file"); any other path is refused.
 //     --addendum A (MP32; the audit's ceiling text): the ceilings cell becomes the constant text, then
 //       " · addendum <sha256 of A> · <A's first line, trimmed>". Without it the line is byte-identical to before.
 //       Refused: A empty, unreadable, first line blank or containing '|' or a control character. The brief must have been
@@ -32,11 +33,12 @@
 // the seal intact or broken.
 
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "fs";
-import { basename, join } from "path";
+import { basename, join, resolve } from "path";
 
 import {
   args, CASE_FILE, caseLines, field, MANIFEST_COMMIT_SUFFIX, MANIFEST_FILE, Mode, need, parseStamp, parseWindow, PREDICTION_FILE,
-  promotionOf, readAddendum, briefAddendumSha, renderLine, SCORE_VALUES, SCORED_CEILINGS, sha256, sha256File, STAMP_FILE, WINDOW_FILE,
+  promotionOf, readAddendum, briefAddendumSha, briefScoreOut, renderLine, SCORE_VALUES, captureDeclaresNoBook, scoredCeilingsFor, sha256, sha256File, STAMP_FILE,
+  WINDOW_FILE,
 } from "./probe-lib";
 import { verdict } from "./verify";
 
@@ -174,13 +176,22 @@ function main(): void {
     const verifyResult = String(verify.result);
     const agree = verifyResult.startsWith("VOID") || value.startsWith("VOID") ? verifyResult === value : true;
     const brief = need(opt, "brief-file");
-    let ceilings = SCORED_CEILINGS;
-    const briefSha = briefAddendumSha(readFileSync(brief, "utf8"));
+    // The ceilings follow the capture: a capture that says it holds no witness book gets no clause about reading one.
+    const baseCeilings = scoredCeilingsFor(captureDeclaresNoBook(captureDir));
+    let ceilings = baseCeilings;
+    const briefText = readFileSync(brief, "utf8");
+    // The score file must be the one the brief names (scorer-brief.ts writes that sentence); the rubric part is never searched.
+    const named = briefScoreOut(briefText);
+    if (named === null) throw new Error(`REFUSED: the brief ${brief} names no score file; it is not a brief written by scorer-brief.ts`);
+    if (resolve(scoreFile) !== named) {
+      throw new Error(`REFUSED: the brief names the score file ${named} but --score-file is ${resolve(scoreFile)}; the scorer wrote somewhere else, or this is another case's file`);
+    }
+    const briefSha = briefAddendumSha(briefText);
     if (opt.has("addendum")) {
       const ad = readAddendum(opt.get("addendum")!);
       if (briefSha === null) throw new Error(`REFUSED: --addendum was given but the brief ${brief} names no audit addendum; rebuild the brief with scorer-brief.ts --addendum`);
       if (briefSha !== ad.sha) throw new Error(`REFUSED: the brief names addendum ${briefSha} but --addendum is ${ad.sha}`);
-      ceilings = `${SCORED_CEILINGS} · addendum ${ad.sha} · ${ad.first}`;
+      ceilings = `${baseCeilings} · addendum ${ad.sha} · ${ad.first}`;
     } else if (briefSha !== null) {
       throw new Error(`REFUSED: the brief names audit addendum ${briefSha} but no --addendum was given`);
     }

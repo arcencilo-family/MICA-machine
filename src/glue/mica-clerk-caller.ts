@@ -234,6 +234,12 @@ export interface Args {
    * of making the operator re-run to find the next one.
    */
   malformed: string[];
+  /**
+   * T-K1 FLOOR (board v2-78, ruling (2)): with this flag, a run that has nothing new to carry for a job still sends
+   * ONE floor stamp for it, so the clerk sees an arrival on that channel at every scheduled run and a declared cadence
+   * measures the schedule, not how busy the log was. Absent: byte-identical to before (nothing new sends nothing).
+   */
+  floorStamp?: boolean;
 }
 
 export function parseArgs(argv: readonly string[]): Args {
@@ -252,6 +258,8 @@ export function parseArgs(argv: readonly string[]): Args {
     secondChannel: null,
     malformed: [],
   };
+  // T-K1 FLOOR: the one flag with no value. Its absence is the old behaviour.
+  const BOOLEAN_FLAGS = new Map<string, () => void>([["--floor-stamp", () => { args.floorStamp = true; }]]);
   // ── STRICT VALUE READING. A FLAG-SHAPED VALUE IS A MALFORMED INVOCATION ────
   //
   //   Every valued flag used to read `argv[++i] ?? null`, which accepts the NEXT
@@ -289,6 +297,16 @@ export function parseArgs(argv: readonly string[]): Args {
   const seen = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const flag = BOOLEAN_FLAGS.get(a);
+    if (flag !== undefined) {
+      if (seen.has(a)) {
+        args.malformed.push(`${a} was given more than once; this arm takes each flag at most once.`);
+        continue;
+      }
+      seen.add(a);
+      flag();
+      continue;
+    }
     const assign = VALUED_FLAGS.get(a);
     if (assign === undefined) {
       args.malformed.push(
@@ -376,6 +394,8 @@ export interface CarryJob {
    * 1's stamps through F3.
    */
   readonly chained: boolean;
+  /** T-K1 FLOOR: send one floor stamp when this job has nothing new. From `--floor-stamp`; one value for every job. */
+  readonly floorStamp: boolean;
 }
 
 /** The three second-triple flags, in the order a message should name them. */
@@ -433,6 +453,7 @@ export function carryJobs(args: Args): readonly CarryJob[] {
     channel: args.channel as string,
     // The registrar's log is not chained. See `CarryJob.chained`.
     chained: false,
+    floorStamp: args.floorStamp === true,
   };
   if (args.secondLog === null) return [primary];
   return [
@@ -448,6 +469,7 @@ export function carryJobs(args: Args): readonly CarryJob[] {
       // T8 · the bridge's subject log IS chained, and this is the one job that
       // can name its chain.
       chained: true,
+      floorStamp: args.floorStamp === true,
     },
   ];
 }
@@ -710,6 +732,51 @@ function submitterOnce(
 }
 
 /**
+ * T-K1 FLOOR (board v2-78, ruling (2)): one floor stamp for a job with nothing new.
+ *
+ * WHY: the clerk's gap reader measures silence between ARRIVALS on a channel. Without this, a run with nothing new
+ * sends nothing, so a declared cadence measures how busy the log was, not whether the scheduled run happened; and a
+ * gap reads ALARM, which holds every act. With it, every scheduled run arrives, and a missed run shows as a gap.
+ *
+ * WHAT IT CARRIES, and nothing else: the kind, one word for the log (`ABSENT`, `EMPTY`, `NOTHING_NEW`) and this job's
+ * cursor (per writer, the last sequence number stamped). No record, item, window or timing; the clerk's own wall time
+ * is on its receipt, as on every receipt.
+ *
+ * WHAT IT DOES NOT TOUCH: the stamps file (the Sig F3 leg joins records to stamps there, and a floor stamp is not a
+ * record's) and the cursor (nothing was carried). A refusal fails the run loudly: a missed floor stamp is a gap.
+ */
+async function floorStamp(
+  job: CarryJob,
+  getSubmitter: () => Promise<SubmitterOutcome>,
+  lastStamped: ReadonlyMap<string, number>,
+  word: "ABSENT" | "EMPTY" | "NOTHING_NEW",
+  idle: RunResult
+): Promise<RunResult> {
+  const identity = await getSubmitter();
+  if (!identity.ok) return { code: identity.code, stampedCount: 0, messages: [...idle.messages, ...identity.messages] };
+  const cursor: Record<string, number> = {};
+  for (const k of [...lastStamped.keys()].sort()) cursor[k] = lastStamped.get(k) as number;
+  try {
+    const receipt = await identity.submitter.submit(job.channel, { kind: "FLOOR_STAMP", log: word, cursor }, null);
+    return {
+      code: EXIT.OK,
+      stampedCount: 0,
+      messages: [...idle.messages, labelled(job, `FLOOR_STAMP clerk_seq=${String(receipt.clerk_seq)} channel=${job.channel} log=${word}`)],
+    };
+  } catch (err) {
+    return {
+      code: EXIT.SUBMIT_FAILED,
+      stampedCount: 0,
+      messages: [
+        ...idle.messages,
+        labelled(job, `THE CLERK REFUSED OR COULD NOT BE REACHED for this run's FLOOR STAMP on ${job.channel}: ${String(err)}`),
+        labelled(job, `Nothing else was written. A missed floor stamp shows as a gap on the channel; that is its purpose.`),
+      ],
+    };
+  }
+}
+
+/**
  * ONE journal, carried. This is the body this arm has always had; Act B moved
  * it behind a `CarryJob` so a run can hold more than one of them, and changed
  * nothing else about it. With an empty label every message below is the string
@@ -882,11 +949,14 @@ export async function runJob(
   const log = new MicaLogFile({ path: job.log });
   const loadState = log.getLoadState();
   if (loadState === "FILE_ABSENT" || loadState === "FILE_EMPTY_OR_ERASED") {
-    return {
+    const idle: RunResult = {
       code: EXIT.OK,
       stampedCount: 0,
       messages: [labelled(job, `nothing to do — ${log.describe()}`)],
     };
+    return job.floorStamp
+      ? floorStamp(job, getSubmitter, cursor.lastStamped, loadState === "FILE_ABSENT" ? "ABSENT" : "EMPTY", idle)
+      : idle;
   }
   if (loadState !== LOADED_UNVERIFIED_FILE) {
     return {
@@ -959,7 +1029,7 @@ export async function runJob(
   });
 
   if (toStamp.length === 0) {
-    return {
+    const idle: RunResult = {
       code: EXIT.OK,
       stampedCount: 0,
       messages: [
@@ -969,6 +1039,7 @@ export async function runJob(
         ),
       ],
     };
+    return job.floorStamp ? floorStamp(job, getSubmitter, cursor.lastStamped, "NOTHING_NEW", idle) : idle;
   }
 
   // THE RUN'S identity, not this job's: loaded once, refusal memoised. The

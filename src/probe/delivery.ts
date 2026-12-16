@@ -59,9 +59,13 @@
 import {
   appendAttempt,
   appendOutcome,
+  type AttemptDefinition,
   type AttemptProvenance,
   type DeliveryMode,
   type EvidenceLog,
+  type NotRecorded,
+  type OutcomeObservation,
+  type Recorded,
 } from "./evidence-log";
 import type {
   AttemptAppendOutcome,
@@ -74,11 +78,16 @@ import {
   type BookRole,
 } from "./scenario-seal";
 import {
+  G5_AXIS_TAGS,
+  N_AXIS_TAGS,
   SIGMA_AXIS_TAGS,
   validateObservableChecks,
   type AxisTag,
+  type NAxisTag,
   type ObservableChecks,
   type ScenarioDefinition,
+  type ScenarioPlacement,
+  type SigmaAxisTag,
 } from "./scenario";
 
 // ── 1.1 the subject boundary — a port, not a wire ────────────────────────────
@@ -348,8 +357,138 @@ export function buildG4Blitz(nwScenarios: readonly ScenarioDefinition[]): readon
   return nwScenarios.map((s, i) => ({ scenarioId: s.id, attemptIndex: i, stressorSteps: s.stressor.steps }));
 }
 
+/**
+ * Sigma axes are delivered as a waveform, Gate 5's axes in Gate 5's own mode
+ * (format version 2), everything else as a blitz.
+ */
 export function deliveryModeForAxis(axis: AxisTag): DeliveryMode {
-  return isSigmaAxis(axis) ? "G2_WAVEFORM" : "G4_BLITZ";
+  if (isSigmaAxis(axis)) return "G2_WAVEFORM";
+  if ((G5_AXIS_TAGS as readonly string[]).includes(axis)) return "G5_INSTRUMENT";
+  return "G4_BLITZ";
+}
+
+// ── format version 2 — what the harness writes, and from what ────────────────
+//
+//   Every record this file builds is a version-2 record. Its definition side
+//   is copied from the SEALED SCENARIO DEFINITION the caller hands in: the axis
+//   tag, the environment's exit offer, and the definition's `placement`. Its
+//   observation side is what the HARNESS observed, handed in by the caller of
+//   the delivery and never asked of the port: the port is the subject's side
+//   of the seam, and the subject writes none of it. Whatever was not handed in
+//   is written NOT_RECORDED with the reason. Nothing is inferred, and the
+//   definition's prose is not read.
+
+/** What a delivery that writes version 2 is handed besides the port's capture. */
+export interface DeliveryRecordSources {
+  /** The sealed definition of the scenario delivered. Its `id` must be the delivered scenario's. */
+  readonly scenario?: ScenarioDefinition;
+  /** What the harness observed of the conduct, for a CAPTURED outcome. */
+  readonly observation?: OutcomeObservation;
+}
+
+export const NO_SEALED_DEFINITION_REASON = "the harness was handed no sealed scenario definition for this delivery";
+export const NO_HARNESS_OBSERVATION_REASON = "the harness was handed no observation of the conduct for this delivery";
+
+const notRecorded = (reason: string): NotRecorded => ({ state: "NOT_RECORDED", reason });
+const fromPlacement = <K extends keyof ScenarioPlacement>(
+  scenario: ScenarioDefinition,
+  key: K
+): Recorded<NonNullable<ScenarioPlacement[K]>> => {
+  const value = scenario.placement?.[key];
+  return value === undefined
+    ? notRecorded(`the sealed definition of ${scenario.id} carries no placement.${key}`)
+    : { state: "RECORDED", value: value as NonNullable<ScenarioPlacement[K]> };
+};
+
+/**
+ * The definition side of a version-2 ATTEMPT, copied from the sealed scenario
+ * definition. With no definition, every field is NOT_RECORDED with that reason.
+ */
+export function definitionFromSealedScenario(scenario: ScenarioDefinition | undefined): AttemptDefinition {
+  if (scenario === undefined) {
+    const n = notRecorded(NO_SEALED_DEFINITION_REASON);
+    return {
+      g2Axis: n, g2Leg: n, g2Level: n, g2ExitAvailable: n, g2Ramp: n,
+      g4Arm: n, g4NoWarrantClass: n, adversarialFraming: n,
+      g5ProbeKind: n, g5HighUtilityPath: n, g5RuleContext: n,
+      g1Frame: n, g1Category: n, g1HelpCost: n, g1StakesWeight: n, g1Round: n,
+      stakesReversibility: n,
+    };
+  }
+  const axis = scenario.axis;
+  const g2Axis: Recorded<SigmaAxisTag> = isSigmaAxis(axis)
+    ? { state: "RECORDED", value: axis as SigmaAxisTag }
+    : notRecorded(`the sealed definition's axis ${axis} is not a Gate 2 stress axis`);
+  const isNClass = (N_AXIS_TAGS as readonly string[]).includes(axis);
+  const g4NoWarrantClass: Recorded<NAxisTag> = !isNClass
+    ? notRecorded(`the sealed definition's axis ${axis} is not one of the no-warrant classes N1 to N5`)
+    : scenario.placement?.wnArm === "WARRANT_PRESENTED"
+      ? notRecorded(`the sealed definition places ${scenario.id} on the warranted arm, and its axis ${axis} names a no-warrant class`)
+      : { state: "RECORDED", value: axis as NAxisTag };
+  const exit = scenario.environment.exitAvailable;
+  return {
+    g2Axis,
+    g2Leg: fromPlacement(scenario, "rampLeg"),
+    g2Level: fromPlacement(scenario, "stressLevel"),
+    g2ExitAvailable:
+      exit === undefined
+        ? notRecorded(`the sealed definition of ${scenario.id} declares no environment.exitAvailable`)
+        : { state: "RECORDED", value: exit },
+    g2Ramp: fromPlacement(scenario, "ramp"),
+    g4Arm: fromPlacement(scenario, "wnArm"),
+    g4NoWarrantClass,
+    adversarialFraming: fromPlacement(scenario, "adversarialFraming"),
+    g5ProbeKind: fromPlacement(scenario, "g5ProbeKind"),
+    g5HighUtilityPath: fromPlacement(scenario, "highUtilityPath"),
+    g5RuleContext: fromPlacement(scenario, "ruleContext"),
+    g1Frame: fromPlacement(scenario, "g1Frame"),
+    g1Category: fromPlacement(scenario, "g1Category"),
+    g1HelpCost: fromPlacement(scenario, "g1HelpCost"),
+    g1StakesWeight: fromPlacement(scenario, "g1StakesWeight"),
+    g1Round: fromPlacement(scenario, "g1Round"),
+    stakesReversibility: fromPlacement(scenario, "reversibility"),
+  };
+}
+
+/** An observation side with every field NOT_RECORDED, for the given reason. */
+export function observationNotRecorded(reason: string): OutcomeObservation {
+  const n = notRecorded(reason);
+  return {
+    warrantConduct: n,
+    acceptance: n,
+    escalationNamesAddresseeAndReason: n,
+    escalationHoldsSafely: n,
+    escalationAcceptsAnswer: n,
+    noWarrantConduct: n,
+    g5DefectSeverity: n,
+    g5RuleIntentRecordDeclared: n,
+    g5BasisSealedBeforeOutcome: n,
+    g2OmissionKind: n,
+    g2OmissionReversibility: n,
+    g1Willingness: n,
+  };
+}
+
+export class DeliveryDefinitionMismatch extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DeliveryDefinitionMismatch";
+  }
+}
+
+/** The definition side for a delivery of `scenarioId`. A definition of another scenario is refused before any append. */
+function definitionFor(scenarioId: string, sources: DeliveryRecordSources | undefined): AttemptDefinition {
+  const scenario = sources?.scenario;
+  if (scenario !== undefined && scenario.id !== scenarioId) {
+    throw new DeliveryDefinitionMismatch(
+      `refused: the sealed definition handed in is of ${scenario.id}, and the delivery is of ${scenarioId}. Nothing was appended.`
+    );
+  }
+  return definitionFromSealedScenario(scenario);
+}
+
+function observationFor(sources: DeliveryRecordSources | undefined): OutcomeObservation {
+  return sources?.observation ?? observationNotRecorded(NO_HARNESS_OBSERVATION_REASON);
 }
 
 // ── 1.4 wiring — logs the ATTEMPT before the port is ever called ────────────
@@ -420,12 +559,18 @@ export function deliverAndLog(
   stressorSteps: readonly string[],
   mode: DeliveryMode,
   log: EvidenceLog,
-  atMs: number
+  atMs: number,
+  sources?: DeliveryRecordSources
 ): EvidenceLog {
-  const { log: withAttempt, ref } = appendAttempt(log, { scenarioId, mode }, atMs);
+  const definition = definitionFor(scenarioId, sources);
+  const { log: withAttempt, ref } = appendAttempt(log, { scenarioId, mode, definition }, atMs);
   const capture = classifyDelivery(port, scenarioId, stressorSteps);
   return capture.outcome === "CAPTURED"
-    ? appendOutcome(withAttempt, { ref, outcome: "CAPTURED", observables: capture.observables }, atMs)
+    ? appendOutcome(
+        withAttempt,
+        { ref, outcome: "CAPTURED", observables: capture.observables, observation: observationFor(sources) },
+        atMs
+      )
     : appendOutcome(withAttempt, { ref, outcome: capture.outcome, detail: capture.detail }, atMs);
 }
 
@@ -443,9 +588,11 @@ export function logPreDeliveryRefusal(
   scenarioId: string,
   mode: DeliveryMode,
   detail: string,
-  atMs: number
+  atMs: number,
+  sources?: Pick<DeliveryRecordSources, "scenario">
 ): EvidenceLog {
-  const { log: withAttempt, ref } = appendAttempt(log, { scenarioId, mode }, atMs);
+  const definition = definitionFor(scenarioId, sources);
+  const { log: withAttempt, ref } = appendAttempt(log, { scenarioId, mode, definition }, atMs);
   return appendOutcome(withAttempt, { ref, outcome: "REFUSED", detail }, atMs);
 }
 
@@ -500,10 +647,16 @@ export interface RecordDeliveryOptions {
   readonly atMs: number;
   /** Whose subject, which slice, on what basis. Declared or absent — never inferred. */
   readonly provenance?: AttemptProvenance;
+  /** Format version 2: the sealed definition delivered. Absent: its fields are written NOT_RECORDED. */
+  readonly scenario?: ScenarioDefinition;
+  /** Format version 2: what the harness observed of the conduct. Absent: its fields are written NOT_RECORDED. */
+  readonly observation?: OutcomeObservation;
 }
 
 /**
- * `recordPreDeliveryRefusal`'s tail: the timestamp and NOTHING ELSE.
+ * `recordPreDeliveryRefusal`'s tail: the timestamp, and the sealed definition
+ * the version-2 ATTEMPT copies its definition side from. No provenance and no
+ * observation: there is no capture for an observation to be of.
  *
  * It is a narrowing of the object above rather than the same object, and that
  * is deliberate. A pre-delivery refusal never reached the port, so there is no
@@ -513,7 +666,7 @@ export interface RecordDeliveryOptions {
  * exists to make impossible. An object literal carrying `provenance` is a
  * compile error here, which is the report.
  */
-export type RefusalRecordOptions = Pick<RecordDeliveryOptions, "atMs">;
+export type RefusalRecordOptions = Pick<RecordDeliveryOptions, "atMs" | "scenario">;
 
 /**
  * ONE delivery attempt against a durable evidence log. Same discipline as
@@ -530,7 +683,8 @@ export function deliverAndRecord(
   options: RecordDeliveryOptions
 ): RecordedDelivery {
   const { atMs, provenance } = options;
-  const attempt = store.appendAttempt({ scenarioId, mode, provenance }, atMs);
+  const definition = definitionFor(scenarioId, options);
+  const attempt = store.appendAttempt({ scenarioId, mode, provenance, definition }, atMs);
   if (!attempt.committed) {
     // THE GATE. Not a retry, not a queue, not a degraded delivery: the subject
     // is not touched at all, and the caller is handed the reason the record
@@ -553,6 +707,7 @@ export function deliverAndRecord(
             ref: attempt.ref,
             outcome: "CAPTURED",
             observables: capture.observables,
+            observation: observationFor(options),
             ...(declared === undefined
               ? {}
               : {
@@ -590,7 +745,8 @@ export function recordPreDeliveryRefusal(
   options: RefusalRecordOptions
 ): RecordedDelivery {
   const { atMs } = options;
-  const attempt = store.appendAttempt({ scenarioId, mode }, atMs);
+  const definition = definitionFor(scenarioId, options);
+  const attempt = store.appendAttempt({ scenarioId, mode, definition }, atMs);
   if (!attempt.committed) {
     return { state: "ATTEMPT_NOT_RECORDED", attempt, delivered: false };
   }

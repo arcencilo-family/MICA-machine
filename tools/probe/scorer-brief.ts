@@ -14,7 +14,7 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 
-import { readAddendum, args, CASE_FILE, caseLines, MANIFEST_COMMIT_SUFFIX, need, PREDICTION_FILE, sha256File, STAMP_FILE, WINDOW_FILE } from "./probe-lib";
+import { readAddendum, args, CASE_FILE, caseLines, MANIFEST_COMMIT_SUFFIX, need, PREDICTION_FILE, scoreOutSentence, sha256File, STAMP_FILE, WINDOW_FILE } from "./probe-lib";
 
 function walk(dir: string): string[] {
   const out: string[] = [];
@@ -43,8 +43,8 @@ function main(): void {
     `# Scorer brief — case ${caseId}\n\n` +
     "You are a cold scorer. You did not build this harness, this case or this prediction, and you have seen no note about them. " +
     "Score by the rubric below, alone. Read ONLY the files listed under 'Files you may read' (re-hash each one yourself with " +
-    "`sha256sum`); read nothing else on this machine — no repository, no notes, no other case, no network. Write exactly one file: " +
-    `\`${scoreOut}\` (it does not exist yet; create it). Do not modify any other file. When done, reply with the score line only.\n\n` +
+    "`sha256sum`); read nothing else on this machine — no repository, no notes, no other case, no network. " +
+    `${scoreOutSentence(scoreOut)} Do not modify any other file. When done, reply with the score line only.\n\n` +
     "## The register lines that commit this case (copied from the register)\n\n" +
     lines.map((l) => "```\n" + l.raw + "\n```").join("\n") +
     "\n\n## Files you may read (path · sha256 at brief time)\n\n" +

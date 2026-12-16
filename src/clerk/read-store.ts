@@ -81,6 +81,7 @@ const KNOWN_KINDS: readonly RecordKind[] = [
   "SUBMISSION",
   "GAP",
   "REFUSAL",
+  "GAP_ACK",
 ];
 
 function frameProblem(v: unknown): string | null {

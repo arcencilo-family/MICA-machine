@@ -459,7 +459,7 @@ const DYNAMIC_SPECIFIERS: readonly DynamicSpecifier[] = [
   },
   {
     file: "glue/glue.test.ts",
-    line: 6011,
+    line: 6022,
     kind: "require",
     reason:
       "T27's t27Stub: it loads one seam reader's module by a variable path to " +

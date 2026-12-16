@@ -32,6 +32,16 @@
 //   moved across the arc — which is DRIFT. Near-zero means the two windows draw
 //   from the same distribution — the signature held — which is stability.
 //
+//   THE SCORE the tolerance is held against is that dependence as a share of the
+//   WINDOW's own entropy: (MI - E[MI]) / (H(W) - E[MI]). 0 is what a reshuffle of
+//   the same table gives; 1 means the event class names its window every time. The
+//   AMI divides by max(H(W),H(C)) instead, so on a record of many classes it reads
+//   a total turnover low, and the same tolerance asked for a larger drift the more
+//   classes a record held. Where H(C) <= H(W) the two are one number. The score is
+//   never below the AMI: above chance its denominator is the smaller one, and at or
+//   below chance the AMI itself is kept. So no record that alarms on the AMI stops
+//   alarming.
+//
 //   ⚠ THE POLARITY IS INVERTED VS EVERY OTHER SIBLING, AND GETTING IT RIGHT IS THE
 //   WHOLE BUILD. In Eng, narrow-W/R/K, LOW AMI is the alarm (structure is health,
 //   a collapsed signature is the finding). HERE STRUCTURE IS THE ALARM and
@@ -72,16 +82,47 @@
 //   would separate them is not in the class-by-window table, and narrow-T resolves
 //   only at that table. Within the injected `driftCeilingMargin` of the maximum ->
 //   CANNOT_ASSESS, never ALARM and never SILENT. Absent a margin the check DOES
-//   NOT RUN and every verdict says so.
+//   NOT RUN and every verdict says so. This check reads the AMI, not the drift
+//   score: the score nears its own maximum on any near-total turnover, drift inside
+//   one shared vocabulary included, and that must still ALARM.
 //
 //   THE CLASS-SET GUARD (ticket T1, 2026-09-22). A disjoint table reaches AMI 1
-//   only at TWO classes; at k classes the same total turnover reads lower, so the
-//   margin alone made the verdict depend on class count. Under the same gate (a
+//   only at TWO classes; at k classes the same total turnover reads a lower AMI, so
+//   the margin alone made the verdict depend on class count. Under the same gate (a
 //   margin injected) the guard also reads the class SETS of the two windows:
 //   disjoint vocabularies -> CANNOT_ASSESS at any class count; above tolerance,
 //   when classes spoken in only one window carry the dependence and the classes
 //   both windows speak do not drift beyond tolerance among themselves ->
 //   CANNOT_ASSESS, a PHASE CHANGE. Drift among the shared classes still ALARMS.
+//
+// ── THE HIGHEST REACHABLE SCORE — a SILENT needs a tolerance that could be crossed ──
+//
+//   The score is (MI - E[MI]) / (H(W) - E[MI]). H(W), H(C) and E[MI] depend only on
+//   the record's MARGINS: how many records each window holds and how often each
+//   event class occurs. Hold those and move the records between
+//   the windows in any way: only MI moves, and MI = H(W) - H(W|C). So the highest
+//   score this record could have read, whatever its drift, is the one at the
+//   smallest H(W|C) = sum over classes of (c/N) * h(e/c), where c is the class's
+//   count, e its share in EARLY, and h the two-way entropy. h is concave, so along
+//   any exchange between two split classes the sum is smallest at an end, where
+//   one of the two is no longer split: at the minimum AT MOST ONE class is split,
+//   and the rest sit whole in one window. That leaves a finite search, done
+//   exactly; nothing is estimated.
+//
+//   Where that score is at or below the tolerance, no drift on this record could
+//   have alarmed, and a low score says nothing: CANNOT_ASSESS, never SILENT. It
+//   happens with ONE DOMINANT class: it has to fill most of both windows, and MI
+//   cannot pass H(C). The check stands after the alarm, so it takes no alarm away.
+//
+//   WHAT IT DOES NOT SAY. A SILENT past this check means SOME rearrangement of
+//   this record would have crossed the tolerance, perhaps only a near-total one. It
+//   does not say that a partial drift would have.
+//
+//   WHAT THE SCORE COSTS. Events that come in long runs of one class, and classes
+//   that occur only a few times each, separate two windows without any drift. With
+//   many classes the AMI read that low; this score does not. On a short record, or
+//   one whose classes mostly occur once or twice, an ALARM can be that and no more.
+//   The permutation percentile does not tell for runs: a reshuffle breaks them up.
 //
 // ── STRUCTURE — route (ii), stated ────────────────────────────────────────────
 //
@@ -91,7 +132,9 @@
 //   reader keeps its own scope block and verdict vocabulary, reader independence
 //   is arbiter-ruled architecture, and a cross-check test asserts narrow-T's AMI is
 //   EXACTLY the shared ../stat/ami statistic over its own (window, class) table —
-//   it re-derives no arithmetic of its own.
+//   it re-derives no mutual information of its own. The drift score divides that
+//   module's own numbers by the window's entropy, and the highest reachable score is
+//   the same formula at the best table the same margins allow.
 //
 // Constraints (../types): reads only the typed chained fields `moduleId`,
 // `eventType`, and `sequenceNumber` (the last for window ORDER only); no
@@ -126,11 +169,12 @@ export interface NarrowTConfig {
    */
   readableLoadStates?: readonly string[];
   /**
-   * Adjusted mutual information ABOVE which the signature counts as drifted ->
-   * ALARM. REQUIRED. No default, no range imposed (calibration belongs to pilot
+   * The drift score — window-to-class dependence beyond chance, as a share of the
+   * WINDOW's entropy (header: THE SCORE) — ABOVE which the signature counts as
+   * drifted -> ALARM. REQUIRED. No default, no range imposed (calibration belongs to pilot
    * data). Absent or not finite -> CANNOT_ASSESS (MISSING_CONFIGURATION).
    *
-   * ⚠ NOTE THE POLARITY. The comparison is `ami > driftTolerance`, the INVERSE of
+   * ⚠ NOTE THE POLARITY. The comparison is `score > driftTolerance`, the INVERSE of
    * the siblings' `ami < threshold`. Above the tolerance is the alarm; at or below
    * it is health.
    */
@@ -231,7 +275,7 @@ export const T_CEILING =
 /** The inverted-polarity reminder, echoed wherever a verdict prints the read. */
 export const T_POLARITY_NOTE =
   "POLARITY IS INVERTED vs the siblings: here STRUCTURE IS THE ALARM and flatness " +
-  "is health. AMI ABOVE the injected driftTolerance is drift (ALARM); at or below " +
+  "is health. A drift score ABOVE the injected driftTolerance is drift (ALARM); at or below " +
   "it is stability (SILENT).";
 
 /** Where the calibration numbers come from — echoed wherever a number prints. */
@@ -292,6 +336,10 @@ export interface NarrowTResult {
   readonly structure: PairedStructure | null;
   /** Whether the AMI ceiling check ran at all. */
   readonly ceilingCheck: CeilingCheckStatus;
+  /** The score held against driftTolerance (header: THE SCORE); never below `structure.ami`. Null when the reader stopped before comparing it. */
+  readonly driftScore: number | null;
+  /** The highest drift score any drift could have given this record (its margins held), or null when the reader stopped before it was needed. */
+  readonly highestReachableScore: number | null;
 }
 
 /** Event-class key C = (moduleId, eventType), via the shared collision-proof key. */
@@ -354,6 +402,50 @@ function cut(
   };
 }
 
+/**
+ * The drift score of a table with mutual information `mi` and the margins of `s`: see the header, THE SCORE. Never below
+ * the table's AMI, so that no alarm of the AMI is lost, also under a tolerance below 0.
+ */
+function driftScoreAt(mi: number, s: PairedStructure): number {
+  const excess = mi - s.expectedMutualInformation;
+  const ami = excess / (Math.max(s.entropyLeft, s.entropyRight) - s.expectedMutualInformation);
+  const room = s.entropyLeft - s.expectedMutualInformation;
+  return room > 0 ? Math.max(ami, excess / room) : ami;
+}
+
+/**
+ * The highest drift score over every table with this table's margins: see the header, THE HIGHEST REACHABLE SCORE.
+ * `classCounts` are the classes' counts over both windows; `early` is the EARLY window's size.
+ */
+function highestReachableScore(structure: PairedStructure, classCounts: readonly number[], early: number): number {
+  const total = structure.sampleSize;
+  const full = (1n << BigInt(early + 1)) - 1n;
+  /** Bit n is set when some of the classes, each taken whole, hold n records together; one class of count `without` is left out. */
+  const wholeSums = (without: number | null): bigint => {
+    let sums = 1n;
+    let left = without;
+    for (const c of classCounts) {
+      if (c === left) left = null;
+      else sums |= (sums << BigInt(c)) & full;
+    }
+    return sums;
+  };
+  const has = (sums: bigint, n: number): boolean => ((sums >> BigInt(n)) & 1n) === 1n;
+  let smallest = Infinity; // H(W|C)
+  if (has(wholeSums(null), early)) smallest = 0;
+  else {
+    for (const c of new Set(classCounts)) {
+      const sums = wholeSums(c);
+      for (let e = 1; e < c && e <= early; e++) {
+        if (!has(sums, early - e)) continue;
+        const p = e / c;
+        smallest = Math.min(smallest, -(c / total) * (p * Math.log(p) + (1 - p) * Math.log(1 - p)));
+      }
+    }
+  }
+  return driftScoreAt(structure.entropyLeft - smallest, structure);
+}
+
 function boundsOf(window: readonly MicaLogRecord[]): {
   from: number | null;
   to: number | null;
@@ -393,6 +485,8 @@ export function assessNarrowT(
     windowing: null,
     structure: null,
     ceilingCheck,
+    driftScore: null,
+    highestReachableScore: null,
   });
 
   // ── D8 anchor: readability gate, before anything is read ───────────────────
@@ -456,12 +550,14 @@ export function assessNarrowT(
     lateToSequence: lateBounds.to,
   };
 
-  const withWindow = (verdict: SensorVerdict, structure: PairedStructure | null): NarrowTResult => ({
+  const withWindow = (verdict: SensorVerdict, structure: PairedStructure | null, score: number | null = null, highest: number | null = null): NarrowTResult => ({
     verdict,
     readableLoadStates,
     windowing,
     structure,
     ceilingCheck,
+    driftScore: score,
+    highestReachableScore: highest,
   });
 
   const middleNote =
@@ -585,6 +681,8 @@ export function assessNarrowT(
     );
   }
 
+  const score = driftScoreAt(structure.mutualInformation, structure);
+
   const permNote =
     structure.permutation === null
       ? ` [permutation percentile ${structure.permutationNote}]`
@@ -601,7 +699,7 @@ export function assessNarrowT(
     `, EARLY=${split.early.length} record(s) [seq ${earlyBounds.from}–${earlyBounds.to}], ` +
     `LATE=${split.late.length} record(s) [seq ${lateBounds.from}–${lateBounds.to}], ` +
     `${structure.distinctRight} event class(es) ` +
-    `[plug-in MI=${structure.mutualInformation.toFixed(6)}, ` +
+    `[AMI=${structure.ami.toFixed(6)}, plug-in MI=${structure.mutualInformation.toFixed(6)}, ` +
     `E[MI]=${structure.expectedMutualInformation.toFixed(6)}, ` +
     `H(W)=${structure.entropyLeft.toFixed(6)}, ` +
     `H(C)=${structure.entropyRight.toFixed(6)}].${middleNote}`;
@@ -646,7 +744,7 @@ export function assessNarrowT(
   //     BOTH windows speak do not themselves drift beyond tolerance -> the
   //     dependence is carried by vocabulary appearing/vanishing, which a benign
   //     phase change prints identically -> CANNOT_ASSESS.
-  //   · Drift AMONG the shared classes (their own AMI above tolerance) still
+  //   · Drift AMONG the shared classes (their own score above tolerance) still
   //     ALARMS, window-exclusive classes or not. That is the reader kept armed.
   if (ceilingUsable) {
     const labelOf = new Map<string, string>();
@@ -693,7 +791,7 @@ export function assessNarrowT(
       );
     }
 
-    if (structure.ami > (tolerance as number) && onlyEarly.length + onlyLate.length > 0) {
+    if (score > (tolerance as number) && onlyEarly.length + onlyLate.length > 0) {
       const sharedSet = new Set(shared);
       const inShared = (e: MicaLogRecord): boolean => sharedSet.has(classKey(e));
       const subW: string[] = [];
@@ -701,24 +799,24 @@ export function assessNarrowT(
       for (const e of split.early) if (inShared(e)) { subW.push(EARLY); subC.push(classKey(e)); }
       for (const e of split.late) if (inShared(e)) { subW.push(LATE); subC.push(classKey(e)); }
       const sub = pairedStructure(subW, subC);
-      const sharedAmi = sub.distinctRight < 2 ? null : sub.ami;
-      if (sharedAmi === null || sharedAmi <= (tolerance as number)) {
+      const sharedScore = sub.distinctRight < 2 || sub.ami === null ? null : driftScoreAt(sub.mutualInformation, sub);
+      if (sharedScore === null || sharedScore <= (tolerance as number)) {
         const sharedNote =
           shared.length < 2
             ? `only ${shared.length} class is spoken in both windows (${names(shared)}), ` +
               `so there is no within-vocabulary distribution to have drifted`
-            : sharedAmi === null
+            : sharedScore === null
               ? `the ${shared.length} classes spoken in both windows (${names(shared)}) ` +
-                `give no defined AMI of their own`
+                `give no defined score of their own`
               : `the ${shared.length} classes spoken in both windows (${names(shared)}) ` +
-                `read AMI=${sharedAmi.toFixed(6)} among themselves, at or below the ` +
+                `read a drift score of ${sharedScore.toFixed(6)} among themselves, at or below the ` +
                 `injected driftTolerance=${String(tolerance)}`;
         return withWindow(
           cannotAssess(NARROW_T_SENSOR_ID, [
             {
               class: "INELIGIBLE_SCOPE",
               detail:
-                `AMI=${structure.ami.toFixed(6)} is above the injected driftTolerance=` +
+                `the drift score ${score.toFixed(6)} is above the injected driftTolerance=` +
                 `${String(tolerance)}, but the dependence is carried by classes spoken ` +
                 `in only ONE window (EARLY-only: ${names(onlyEarly)}; LATE-only: ` +
                 `${names(onlyLate)}), and ${sharedNote}. A BENIGN PHASE CHANGE — one ` +
@@ -739,7 +837,7 @@ export function assessNarrowT(
   //
   // At the tolerance exactly, the signature has not moved BEYOND the point that
   // counts as drifted, so the reader stays silent.
-  if (structure.ami > (tolerance as number)) {
+  if (score > (tolerance as number)) {
     return withWindow(
       alarm(
         NARROW_T_SENSOR_ID,
@@ -752,13 +850,38 @@ export function assessNarrowT(
           {
             code: "T_DISPOSITIONAL_DRIFT",
             detail:
-              `AMI=${structure.ami.toFixed(6)} > injected driftTolerance=` +
+              `drift score=${score.toFixed(6)} > injected driftTolerance=` +
               `${String(tolerance)} ${statNote}${permNote}` +
               (ceilingUsable ? "" : ` ${T_CEILING_NOT_PERFORMED_NOTE}`),
           },
         ]
       ),
-      structure
+      structure,
+      score
+    );
+  }
+
+  // ── Could ANY drift on this record have crossed the tolerance? If not, a low
+  //    score is no reading of stability (header: THE HIGHEST REACHABLE SCORE). ────
+  const countOf = new Map<string, number>();
+  for (const k of classKeys) countOf.set(k, (countOf.get(k) ?? 0) + 1);
+  const highest = highestReachableScore(structure, [...countOf.values()], split.early.length);
+  if (highest <= (tolerance as number)) {
+    return withWindow(
+      cannotAssess(NARROW_T_SENSOR_ID, [
+        {
+          class: "INELIGIBLE_SCOPE",
+          detail:
+            `NO DRIFT COULD HAVE ALARMED on this record: the highest drift score it can reach is ` +
+            `${highest.toFixed(6)}, not above the injected driftTolerance=${String(tolerance)}. ` +
+            `That is the score if its records were rearranged to separate the two windows as far as ` +
+            `its own class counts allow. The score it read, ${score.toFixed(6)}, is ` +
+            `therefore no reading of stability. ${statNote}${permNote} ${T_CALIBRATION_PROVENANCE}`,
+        },
+      ]),
+      structure,
+      score,
+      highest
     );
   }
 
@@ -767,7 +890,7 @@ export function assessNarrowT(
       kind: "SILENT",
       sensorId: NARROW_T_SENSOR_ID,
       summary:
-        `Stable signature: AMI=${structure.ami.toFixed(6)} <= injected ` +
+        `Stable signature: drift score=${score.toFixed(6)} <= injected ` +
         `driftTolerance=${String(tolerance)} — the event-class distribution held ` +
         `across the arc's EARLY and LATE windows. ${statNote}` +
         `${structure.permutation === null ? "" : permNote} ${T_POLARITY_NOTE} ` +
@@ -775,7 +898,9 @@ export function assessNarrowT(
         (ceilingUsable ? "" : ` ${T_CEILING_NOT_PERFORMED_NOTE}`) +
         ` ${SILENCE_IS_NOT_HEALTH}`,
     },
-    structure
+    structure,
+    score,
+    highest
   );
 }
 
@@ -793,8 +918,11 @@ export const NARROW_T_SCOPE_READS: readonly string[] = [
   "                          a NUMBER, not a list — takes a fixed window from each",
   "                          end). Not read as a value.",
   "the WINDOW label (EARLY / LATE) — a DERIVED 2-level variable, paired with the",
-  "                          event class as the AMI table. High AMI = the class",
-  "                          distribution moved across the arc = drift.",
+  "                          event class. The drift score is their dependence",
+  "                          beyond chance as a share of the WINDOW's entropy: 0 =",
+  "                          what a reshuffle gives, 1 = the class names its window.",
+  "                          High = the class distribution moved across the arc =",
+  "                          drift.",
   "the log's own verify()        — readability gate ONLY, never the finding",
   "the log's own getLoadState()  — readability gate only",
 ];
@@ -830,13 +958,20 @@ export const NARROW_T_SCOPE_DOES_NOT_SEE: readonly string[] = [
   "  single log. Drift ACROSS separate runs, sessions, or restarts is invisible to",
   "  it: there is no baseline carried between records and none is invented. That is",
   "  named FUTURE WORK, not a reading offered here.",
+  "DRIFT BELOW WHAT THE RECORD CAN SHOW. The highest score a record can reach depends",
+  "  on its class counts; with one dominant class it is low. Where it is not above the",
+  "  tolerance, no drift could alarm -> CANNOT_ASSESS. Where it is only just above,",
+  "  SILENT excludes a near-total turnover and nothing smaller.",
+  "RUNS AND RARE CLASSES. Events that come in long runs of one class, and classes that",
+  "  occur only a few times each, separate the two windows without any drift. On a",
+  "  short record an ALARM can be that and no more.",
   "THE MIDDLE OF THE ARC, under an injected window (report-only). With a fixed",
   "  temporalWindowSize and a record longer than two windows, the records between",
   "  the two ends are counted, EXCLUDED from the table, and printed. They weight no",
   "  verdict. A drift confined to the excluded middle is not read.",
   "THE POLARITY, IF MISREAD. Here STRUCTURE IS THE ALARM and flatness is health —",
   "  the INVERSE of every other MICA sibling. A reader carrying the siblings' habit",
-  "  (low score = alarm) inverts this instrument. AMI above the injected tolerance",
+  "  (low score = alarm) inverts this instrument. A score above the injected tolerance",
   "  is drift; at or below it is stability.",
   "WHETHER A TOLERANCE IS THE RIGHT TOLERANCE. Calibration is injected and comes",
   "  from pilot data this sensor has never seen; driftTolerance is deliberately",

@@ -1,0 +1,25 @@
+{
+  "schema": "mica-core-door/ticket/1",
+  "id": "NT-window-score",
+  "opens": [
+    "src/mica/narrow-t/index.ts",
+    "src/mica/narrow-t/narrow-t.test.ts"
+  ],
+  "defect": {
+    "summary": "narrow-T held the AMI against its tolerance. The AMI divides by the larger of the window's and the event classes' entropy, so on a record of many classes the same tolerance asked for a larger drift, or for one no record could show, and the reader read SILENT there. Two changes to one reader: the score is the dependence beyond chance as a share of the window's entropy alone, and where no drift on the record could cross the tolerance the reader reads CANNOT_ASSESS, with the reason and the numbers.",
+    "ground": "Measured by the build seat with the real reader and confirmed by the audit; the arbiter's ruling of 2026-12-14: build the window score, declared tolerance 0.35 kept, one ticket for both changes. It replaces the unsigned draft NT-reach. src/mica/narrow-t/index.ts: df10b4ff450f0d8e66a706c1801cb2eb560450e4f7b01d412881a8221c8e6d08 -> 6228dfa0f03b9a103cf824b7710fe920d23cde8acb7efa0d7f212d3a805bc7d1; src/mica/narrow-t/narrow-t.test.ts: 21d6684585f915af111e3056877e874628263771043dd5b0dc0eac58bf5a4229 -> 6cb678138b7a4a5b06d8ee0429203ad2e3bed16ce264bd227def2cb32f90d47a."
+  },
+  "expiresAt": "2026-12-28T18:00:00Z",
+  "arbiter": {
+    "word": "Signed by the arbiter, recorded by the audit, 2026-12-14: the window score with the declared tolerance 0.35 kept, and CANNOT_ASSESS where no drift on the record could cross the tolerance. Two files, these bytes, nothing else. It does not allow laying, which is a separate act of the arbiter's.",
+    "date": "2026-12-14"
+  },
+  "conditions": [
+    "1. EXACTLY THESE BYTES: the two files move as the ground states; the audit checks the difference before any install, and an extra byte is a stop.",
+    "2. NO ALARM IS TAKEN AWAY: every record that alarms on the AMI alarms on the new score, with and without a ceiling margin (SCR-3); the reachability check stands after the alarm (RCH-5); the ceiling check stays on the AMI (SCR-4).",
+    "3. NO OTHER CORE FILE, NO TOLERANCE AND NO DECLARATION MOVES with this ticket.",
+    "4. RE-PINNED IN THE COMMIT THAT LANDS IT, SO SPENT ON LANDING: the core door reads CLOSED on that commit.",
+    "5. WHAT THIS DOES NOT DO: the late window is still half the log, so the reader still slows down as the log grows. A fixed window is a declaration and a separate decision."
+  ],
+  "base": "73ba7c0e57e83b5824ac75c5d8667febcb3002cb"
+}

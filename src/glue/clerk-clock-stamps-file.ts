@@ -61,6 +61,9 @@ import { readFileSync, statSync } from "fs";
 import type { Stats } from "fs";
 import { UNATTRIBUTED_STAMP_WRITER } from "../mica/sig";
 import type { ClerkClockSource, ClerkClockStamp } from "../mica/sig";
+import { commit } from "../clerk/canonical";
+import { readStore } from "../clerk/read-store";
+import type { MicaLogRecord } from "../mica/log";
 
 /** The principal that must own an admissible clerk-clock-stamps file. */
 export const CLOCK_STAMPS_OWNER = "mica";
@@ -589,4 +592,33 @@ export function describeClockStampsRead(r: ClockStampsReadResult): string {
   if (r.problem !== null) return `${base} — ${r.problem.detail}`;
   if (r.stamps.length === 0) return base;
   return `${base} writers=${formatStampWriters(r.stamps)}`;
+}
+
+// ── TCC · THE CLERK'S OWN RECEIPT FOR EACH STAMP ───────────
+//
+// The clerk check in Sig's F3 compares each line with what the clerk received.
+// A stamp carries no fingerprint of the content, and the stamp file is not
+// trusted to supply one: the clerk's own store holds it, as `payload_commitment`
+// on the receipt with the stamp's `clerk_id` and `clerk_seq`. This reads the
+// store through the clerk's read-only reader (which never opens the key) and
+// hangs that commitment on the stamp, or null when the store holds no such
+// receipt or cannot be read. It judges nothing; F3 does.
+//
+// `clerkRecordCommitment` is the clerk's own canonical commitment, the same
+// `commit()` the clerk ran on arrival, for SigConfig.recordCommitment.
+
+export function clerkRecordCommitment(record: MicaLogRecord): string {
+  return commit(record).commitment;
+}
+
+export function withClerkCommitments(stamps: ClerkClockSource, clerkStoreDir: string): ClerkClockStamp[] {
+  const store = readStore(clerkStoreDir);
+  const held = new Map<string, string>();
+  if (store.kind === "STORE_READ") {
+    for (const r of store.records as readonly unknown[]) {
+      if (!isObj(r) || r.kind === "REFUSAL" || typeof r.clerk_seq !== "number" || typeof r.payload_commitment !== "string") continue;
+      held.set(`${String(r.clerk_id)}#${String(r.clerk_seq)}`, r.payload_commitment);
+    }
+  }
+  return stamps.map((s) => ({ ...s, payloadCommitment: held.get(`${s.clerk_id}#${String(s.clerk_seq)}`) ?? null }));
 }

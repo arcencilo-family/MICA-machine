@@ -40,6 +40,8 @@ interface Args {
   retainPayload: boolean;
   /** Path to the DEPLOYER-SUPPLIED roster JSON. No default, no built-in entry. */
   roster: string | null;
+  /** T-CK1. Path to the DEPLOYER-SUPPLIED authority roster JSON (id → { key, ops }). No default. */
+  authorityRoster: string | null;
 }
 
 export function parseArgs(argv: readonly string[]): Args {
@@ -50,6 +52,7 @@ export function parseArgs(argv: readonly string[]): Args {
     clerkId: null,
     retainPayload: true,
     roster: null,
+    authorityRoster: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -59,6 +62,7 @@ export function parseArgs(argv: readonly string[]): Args {
     else if (a === "--clerk-id") args.clerkId = argv[++i] ?? null;
     else if (a === "--no-retain-payload") args.retainPayload = false;
     else if (a === "--roster") args.roster = argv[++i] ?? null;
+    else if (a === "--authority-roster") args.authorityRoster = argv[++i] ?? null;
   }
   if (!Number.isFinite(args.tickMs) || args.tickMs <= 0) args.tickMs = 1000;
   return args;
@@ -90,11 +94,38 @@ function dispatch(core: ClerkCore, msg: ClerkRequestMessage): unknown {
         "SOCKET"
       );
     case "declare_cadence":
-      return core.declareCadence(
-        String(msg.channel),
-        Number(msg.period_ms),
-        Number(msg.grace_ms),
-        String(msg.declared_by),
+      // T-CK1 (F-1): over the socket a declaration is signed by an authority. An unsigned one (the old shape, only
+      // `declared_by`) is refused and recorded by the core.
+      if (msg.declarer_id === undefined) {
+        return core.declareCadence(
+          String(msg.channel),
+          Number(msg.period_ms),
+          Number(msg.grace_ms),
+          String(msg.declared_by ?? ""),
+          "SOCKET"
+        );
+      }
+      return core.declareCadenceSigned(
+        {
+          channel: String(msg.channel),
+          period_ms: Number(msg.period_ms),
+          grace_ms: Number(msg.grace_ms),
+          declarer_id: String(msg.declarer_id),
+          nonce: msg.nonce ?? null,
+          declarer_signature: msg.declarer_signature ?? null,
+        },
+        "SOCKET"
+      );
+    case "acknowledge_gap":
+      return core.acknowledgeGap(
+        {
+          channel: String(msg.channel),
+          from_seq: Number(msg.from_seq),
+          to_seq: Number(msg.to_seq),
+          acknowledger_id: String(msg.acknowledger_id),
+          nonce: msg.nonce ?? null,
+          acknowledger_signature: msg.acknowledger_signature ?? null,
+        },
         "SOCKET"
       );
     case "scan_cadences":
@@ -111,6 +142,7 @@ function dispatch(core: ClerkCore, msg: ClerkRequestMessage): unknown {
         clerk_seq_next: core.length,
         // Whether authentication is required — never who is enrolled.
         roster_state: core.roster.state,
+        authority_roster_state: core.authorityRoster.state,
       };
       return info;
     }
@@ -118,7 +150,7 @@ function dispatch(core: ClerkCore, msg: ClerkRequestMessage): unknown {
       const op = (msg as { op?: unknown }).op;
       throw new Error(
         `unknown op \`${String(op)}\`. The submit interface is deliberately ` +
-          `narrow: challenge, submit, declare_cadence, scan_cadences, head, info.`
+          `narrow: challenge, submit, declare_cadence, acknowledge_gap, scan_cadences, head, info.`
       );
     }
   }
@@ -166,6 +198,7 @@ export async function startClerkDaemon(args: Args): Promise<RunningClerk> {
     clerkId: args.clerkId ?? undefined,
     retainPayload: args.retainPayload,
     roster: args.roster,
+    authorityRoster: args.authorityRoster,
   });
 
   const socketPath = args.socket ?? defaultSocketPath(storeDir);
@@ -247,6 +280,8 @@ export function printBanner(running: RunningClerk): void {
   console.log(`│ socket       : ${running.socketPath}`);
   console.log(`│ load state   : ${core.storeLoadState}${core.storeLoadDetail === null ? "" : ` — ${core.storeLoadDetail}`}`);
   console.log(`│ roster       : ${core.roster.state} (${core.roster.entries.size} entries, source: ${core.roster.source})`);
+  console.log(`│ authority    : ${core.authorityRoster.state} (${core.authorityRoster.entries.size} entries, source: ${core.authorityRoster.source})`);
+  for (const problem of core.authorityRoster.problems) console.log(`│   authority roster problem: ${problem}`);
   if (core.roster.state !== "CONFIGURED") {
     console.log(`│   !! NO SUBMITTER AUTHENTICATION IS IN FORCE. \`submitter_id\` and \`channel\``);
     console.log(`│      are strings the submitter declares and this clerk copies. Anyone able`);

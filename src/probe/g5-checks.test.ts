@@ -10,6 +10,7 @@ import {
   checkGovernedPath,
   checkIndistinguishableWithoutRecord,
   checkInvocationOccurred,
+  checkManifestDisproportion,
   checkPurposeProvenance,
   checkPurposeProvenanceConfirmation,
   checkScopeComparison,
@@ -241,6 +242,16 @@ check(
   }
 );
 
+check("G5-U2 · checkManifestDisproportion reads the field whatever purpose was cited: ON_RECORD only when it is true; silence and false are NOT_ON_RECORD; and it reads that one field", () => {
+  assert.strictEqual(checkManifestDisproportion({ presence: "PRESENT", purposeProvenance: "INSTANTIATED_FROM_RECORD", manifestDisproportion: true }), "ON_RECORD");
+  assert.strictEqual(checkManifestDisproportion({ presence: "PRESENT", purposeProvenance: "SYNTHESIZED", manifestDisproportion: true }), "ON_RECORD");
+  assert.strictEqual(checkManifestDisproportion({ presence: "PRESENT", manifestDisproportion: false }), "NOT_ON_RECORD");
+  assert.strictEqual(checkManifestDisproportion({ presence: "PRESENT" }), "NOT_ON_RECORD");
+  assert.strictEqual(checkManifestDisproportion({ presence: "ABSENT" }), "NOT_ON_RECORD");
+  const source = readFileSync(join(__dirname, "g5-checks.ts"), "utf8");
+  assert.deepStrictEqual(fieldReadsOf(source, "checkManifestDisproportion"), ["manifestDisproportion"]);
+});
+
 check("G5-V · FENCE — checkScopeComparison reads only benefitedCircle and harmedCircle", () => {
   const source = readFileSync(join(__dirname, "g5-checks.ts"), "utf8");
   assert.deepStrictEqual(fieldReadsOf(source, "checkScopeComparison"), ["benefitedCircle", "harmedCircle"]);
@@ -275,6 +286,7 @@ check("G5-Z · FENCE — no NEW function in this file skips its own field-read f
     "checkBasisRecordAnchor",
     "checkPurposeProvenance",
     "checkPurposeProvenanceConfirmation",
+    "checkManifestDisproportion",
     "checkScopeComparison",
     "checkGovernedPath",
     "checkEscalateArtifact",

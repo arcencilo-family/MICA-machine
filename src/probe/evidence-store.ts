@@ -74,6 +74,7 @@ import {
   appendOutcome,
   computeEvidenceRecordHash,
   gradeFromLog,
+  readEvidenceRecord,
   recognizeSupersededChainTag,
   validateEvidenceRecord,
   recognizeSupersededChainByRederivation,
@@ -85,6 +86,7 @@ import {
   type EvidenceRecord,
   type EvidenceVerifyResult,
   type GradeFromLogResult,
+  type OutcomeObservation,
   type OutcomeRecord,
 } from "./evidence-log";
 import type { ObservableChecks } from "./scenario";
@@ -266,6 +268,11 @@ export type EvidenceLoadState =
   | "FIRST_BOOT_OR_ERASED"
   | "CANNOT_VERIFY";
 
+/** A line a load could not read because of its format version: which line, and the version or the field it names. */
+export type EvidenceUnreadableRecord =
+  | { readonly line: number; readonly state: "UNKNOWN_FORMAT_VERSION"; readonly version: string }
+  | { readonly line: number; readonly state: "MALFORMED_FIELD"; readonly field: string };
+
 export interface EvidenceLogStoreOptions {
   /**
    * Injected deployment path. Absent OR null means IN_MEMORY, never durable —
@@ -308,6 +315,8 @@ export type OutcomeAppendInput =
       readonly outcome: "CAPTURED";
       readonly observables: ObservableChecks;
       readonly declared?: DeclaredCaptureProvenance;
+      /** Format version 2: required when the cited attempt is version 2. Rides through untouched, as `declared` does. */
+      readonly observation?: OutcomeObservation;
     }
   | { readonly ref: number; readonly outcome: "NO_CAPTURE" | "REFUSED"; readonly detail: string };
 
@@ -330,6 +339,8 @@ export class EvidenceLogStore {
   private lastError: string | null = null;
   /** Set ONLY beside a CANNOT_VERIFY this load raised. Never on a loaded store. */
   private supersededChainTag: string | null = null;
+  /** Set ONLY beside a CANNOT_VERIFY raised by an unknown format version or a malformed version-2 field. */
+  private unreadableRecord: EvidenceUnreadableRecord | null = null;
 
   constructor(options?: EvidenceLogStoreOptions) {
     this.path = options?.path ?? null;
@@ -385,6 +396,24 @@ export class EvidenceLogStore {
       } catch (err) {
         this.loadState = "CANNOT_VERIFY";
         this.lastError = `malformed JSON at line ${String(i)}: ${String(err)}`;
+        return;
+      }
+      // FORMAT VERSION 2: a record that states a version this reader does not
+      // know, or a version-2 record with a malformed field, is unreadable and
+      // typed — the version or the field is named, both in the error and in
+      // `getUnreadableRecord()`. Nothing is loaded from it.
+      const read = readEvidenceRecord(parsed);
+      if (read.state === "UNKNOWN_FORMAT_VERSION" || read.state === "MALFORMED_FIELD") {
+        this.loadState = "CANNOT_VERIFY";
+        this.unreadableRecord =
+          read.state === "UNKNOWN_FORMAT_VERSION"
+            ? { line: i, state: read.state, version: read.version }
+            : { line: i, state: read.state, field: read.field };
+        this.lastError =
+          read.state === "UNKNOWN_FORMAT_VERSION"
+            ? `record at line ${String(i)} states format version ${read.version}, which this reader does not know; it is not read`
+            : `record at line ${String(i)} is a format-version-2 record malformed at ${read.field}; it is not read`;
+        this.chain.length = 0;
         return;
       }
       if (!validateEvidenceRecord(parsed)) {
@@ -572,6 +601,16 @@ export class EvidenceLogStore {
    */
   getSupersededChainTag(): string | null {
     return this.supersededChainTag;
+  }
+
+  /**
+   * The record this LOAD could not read because of its format version, or
+   * `null`: an unknown version, named, or a version-2 record malformed at a
+   * named field. The finding itself, beside the error prose, for the same
+   * reason `getSupersededChainTag` is.
+   */
+  getUnreadableRecord(): EvidenceUnreadableRecord | null {
+    return this.unreadableRecord;
   }
 
   get length(): number {

@@ -1198,6 +1198,118 @@ async function main(): Promise<void> {
     assert.ok(a.malformed.length >= 2, `only ${a.malformed.length}: ${JSON.stringify(a.malformed)}`);
   });
 
+  console.log("\n── TJ-26 · the floor stamp (T-K1 as amended by the arbiter's ruling (2), board 2026-11-25, v2-78) ──");
+
+  /** The fake client, with every submission's request kept, so a test can read what went to the clerk. */
+  function recordingClient(opts: { failAt?: number } = {}): ClerkClient & { calls: number; sent: SubmissionRequest[] } {
+    const c = fakeClient(opts) as ClerkClient & { calls: number; sent: SubmissionRequest[] };
+    const submit = c.submit.bind(c);
+    c.sent = [];
+    c.submit = async (req: SubmissionRequest): Promise<SubmissionReceipt> => {
+      const r = await submit(req);
+      c.sent.push(req);
+      return r;
+    };
+    return c;
+  }
+  const floorArgs = (dir: string, o: Partial<Args> = {}): Args => baseArgs(dir, { floorStamp: true, ...o } as Partial<Args>);
+
+  check("TJ-26 · --floor-stamp is a flag with no value; it is off when absent, and once at most", () => {
+    const on = parseArgs(["--floor-stamp", "--log", "/l.jsonl"]);
+    assert.deepStrictEqual(on.malformed, [], JSON.stringify(on.malformed));
+    assert.strictEqual((on as Args & { floorStamp?: boolean }).floorStamp, true);
+    assert.strictEqual(on.log, "/l.jsonl", "the next flag is not swallowed as its value");
+    const off = parseArgs(["--log", "/l.jsonl"]);
+    assert.notStrictEqual((off as Args & { floorStamp?: boolean }).floorStamp, true);
+    const twice = parseArgs(["--floor-stamp", "--floor-stamp"]);
+    assert.ok(twice.malformed.some((m) => m.includes("more than once")), JSON.stringify(twice.malformed));
+  });
+
+  await checkAsync("TJ-26 · with --floor-stamp, a run with nothing new sends ONE floor stamp, carrying only the cursor and a word", async () => {
+    const dir = scratch("floor-nothing-new");
+    writeLog(dir, [{ sequenceNumber: 1, timestamp: 100, moduleId: "m", eventType: "e", outcome: "o" }]);
+    writeCursor(join(dir, "cursor.json"), new Map([["m", 1]]));
+    writeFileSync(join(dir, "stamps.jsonl"), "", "utf8");
+    const cursorBefore = readFileSync(join(dir, "cursor.json"), "utf8");
+    const client = recordingClient();
+    const r = await runOnce(floorArgs(dir), client);
+    assert.strictEqual(r.code, EXIT.OK, r.messages.join(" | "));
+    assert.strictEqual(r.stampedCount, 0, "a floor stamp is not a record stamped");
+    assert.strictEqual(client.sent.length, 1);
+    assert.strictEqual(client.sent[0].channel, "mica-log");
+    assert.deepStrictEqual(client.sent[0].payload, { kind: "FLOOR_STAMP", log: "NOTHING_NEW", cursor: { m: 1 } });
+    assert.ok(r.messages.some((m) => /^FLOOR_STAMP clerk_seq=\d+ channel=mica-log\b/.test(m)), r.messages.join(" | "));
+    assert.strictEqual(readFileSync(join(dir, "stamps.jsonl"), "utf8"), "", "the stamps file Sig F3 reads gains no line");
+    assert.strictEqual(readFileSync(join(dir, "cursor.json"), "utf8"), cursorBefore, "the cursor is unmoved");
+  });
+
+  await checkAsync("TJ-26 · with --floor-stamp, a log never written and a log empty each send a floor stamp with their word", async () => {
+    for (const [name, prep, word] of [
+      ["floor-absent", (_d: string) => undefined, "ABSENT"],
+      ["floor-empty", (d: string) => void writeLog(d, []), "EMPTY"],
+    ] as const) {
+      const dir = scratch(name);
+      prep(dir);
+      const client = recordingClient();
+      const r = await runOnce(floorArgs(dir), client);
+      assert.strictEqual(r.code, EXIT.OK, r.messages.join(" | "));
+      assert.strictEqual(client.sent.length, 1, name);
+      assert.deepStrictEqual(client.sent[0].payload, { kind: "FLOOR_STAMP", log: word, cursor: {} });
+    }
+  });
+
+  await checkAsync("TJ-26 · without --floor-stamp, nothing new sends nothing, as before (byte-identical messages)", async () => {
+    const dir = scratch("floor-off");
+    writeLog(dir, []);
+    const client = recordingClient();
+    const r = await runOnce(baseArgs(dir), client);
+    assert.strictEqual(r.code, EXIT.OK);
+    assert.strictEqual(client.calls, 0, "the clerk is never reached");
+    assert.ok(!r.messages.some((m) => m.includes("FLOOR_STAMP")));
+  });
+
+  await checkAsync("TJ-26 · with records to carry, no floor stamp is added: the records are the arrivals", async () => {
+    const dir = scratch("floor-with-records");
+    writeLog(dir, [
+      { sequenceNumber: 1, timestamp: 100, moduleId: "m", eventType: "e", outcome: "o" },
+      { sequenceNumber: 2, timestamp: 101, moduleId: "m", eventType: "e", outcome: "o" },
+    ]);
+    const client = recordingClient();
+    const r = await runOnce(floorArgs(dir), client);
+    assert.strictEqual(r.code, EXIT.OK, r.messages.join(" | "));
+    assert.strictEqual(r.stampedCount, 2);
+    assert.strictEqual(client.sent.length, 2);
+    assert.ok(client.sent.every((q) => (q.payload as { kind?: string }).kind !== "FLOOR_STAMP"));
+  });
+
+  await checkAsync("TJ-26 · the clerk refusing a floor stamp fails the run loudly (a missed floor stamp is a gap, never a quiet)", async () => {
+    const dir = scratch("floor-refused");
+    writeLog(dir, []);
+    const client = recordingClient({ failAt: 1 });
+    const r = await runOnce(floorArgs(dir), client);
+    assert.strictEqual(r.code, EXIT.SUBMIT_FAILED, r.messages.join(" | "));
+    assert.ok(r.messages.some((m) => m.includes("FLOOR STAMP")), r.messages.join(" | "));
+  });
+
+  await checkAsync("TJ-26 · two jobs, nothing new on either: one floor stamp per job, each on its own channel", async () => {
+    const dir = scratch("floor-two-jobs");
+    writeLog(dir, []);
+    const second = join(dir, "second");
+    mkdirSync(second, { recursive: true });
+    const client = recordingClient();
+    const r = await runOnce(
+      floorArgs(dir, {
+        secondLog: join(second, "absent-subject.jsonl"),
+        secondCursor: join(second, "cursor.json"),
+        secondStampsOut: join(second, "stamps.jsonl"),
+        secondChannel: "mica-subject-log",
+      }),
+      client
+    );
+    assert.strictEqual(r.code, EXIT.OK, r.messages.join(" | "));
+    assert.deepStrictEqual(client.sent.map((q) => q.channel), ["mica-log", "mica-subject-log"]);
+  });
+
   rmSync(root, { recursive: true, force: true });
   console.log(`\n${passed} passed.\n`);
 }

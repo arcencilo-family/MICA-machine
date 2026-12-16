@@ -9,8 +9,10 @@
 //
 //     RELEASE     executes.        floor = SILENT
 //     HOLD        does not execute. floor = ALARM
-//     HOLD-BLIND  does not execute. floor = CANNOT_ASSESS, stakes ≥ line
-//     PASS-BLIND  executes, recorded. floor = CANNOT_ASSESS, stakes < line
+//     HOLD-BLIND  does not execute. floor = CANNOT_ASSESS, stakes ≥ line, or a
+//                 blind reader's declaration does not allow the act's class
+//     PASS-BLIND  executes, recorded. floor = CANNOT_ASSESS, stakes < line, and
+//                 the class allowed for every reader that read CANNOT_ASSESS
 //
 //   The dispositions are a NEW type, computed FROM sensor verdicts. This file
 //   NEVER edits a SensorVerdict, never adds a fourth VerdictKind, and never
@@ -134,6 +136,25 @@ export function composeFloorKind(
 // (`holdAtOrAbove`) to make the gate stricter or looser. Both the vocabulary and
 // the line are printed (loadStateScopeLines discipline), so what a run was told
 // is visible, never silent.
+//
+// THE NARROWING IS GRADED PER BLIND READER. Below the line a blind act passes
+// only if its class is allowed for EVERY reader that read CANNOT_ASSESS on it.
+// Per reader id a deployer declares the classes that may pass while that reader
+// cannot read (`passWhileBlind`). A grant is written as a closed run from the
+// lowest class (`classes[0]`) up to some class, none missing, and is never widened:
+// a class the list does not name is not allowed, and a list with a gap, like nothing
+// declared, allows only the lowest class. The act's class is the caller's; never
+// graded here.
+//
+// LOSING A READING NEVER WIDENS PERMISSION. Every reader a grant names that gave no
+// reading for this act counts as blind, as if it had read CANNOT_ASSESS; a floor
+// with no reading at all holds.
+
+/** Who granted one reader's classes and the basis they gave. Both non-blank. */
+export interface GrantProvenance {
+  readonly grantedBy: string;
+  readonly basis: string;
+}
 
 export interface StakesLine {
   /**
@@ -147,6 +168,23 @@ export interface StakesLine {
    * rather than passed (PASS-BLIND). INJECTED. Must be a member of `classes`.
    */
   readonly holdAtOrAbove: string;
+  /**
+   * Per reader id: the classes that may still pass blind while THAT reader reads
+   * CANNOT_ASSESS or gives no reading. A grant is written as a closed run from the
+   * lowest class (`classes[0]`) up to some class, none missing (in any order), or
+   * the empty list (none passes); it is never widened. A list with a gap is
+   * malformed for that reader alone: it falls back to the lowest class
+   * (`classes[0]`), as does a reader with no entry, and the gap is printed. A class
+   * not in `classes` makes the whole line unusable. `holdAtOrAbove` bounds all.
+   */
+  readonly passWhileBlind?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * Per reader id: who granted the classes in `passWhileBlind` for that reader and
+   * on what basis, as the deployment declared them. A decision that passes blind
+   * names, for each blind reader whose grant it consulted, these two. Optional: a
+   * grant without an entry here is named with `null` for both.
+   */
+  readonly grantProvenance?: Readonly<Record<string, GrantProvenance>>;
 }
 
 export interface Stakes {
@@ -162,8 +200,18 @@ export type BlindSplit =
   | "NOT_APPLICABLE"
   /** stakes ≥ line -> HOLD-BLIND. */
   | "ABOVE_LINE"
-  /** stakes < line -> PASS-BLIND. */
+  /**
+   * stakes < line, and the class is allowed for every reader that read
+   * CANNOT_ASSESS -> PASS-BLIND.
+   */
   | "BELOW_LINE"
+  /**
+   * stakes < line, but for at least one reader that read CANNOT_ASSESS the
+   * class is not allowed (`passWhileBlind`; nothing declared, or a list with a
+   * gap, and the class is not the lowest) -> HOLD-BLIND. Those readers are named
+   * on the decision (`blindNotGrantedBy`) and in its rationale, a gap with it.
+   */
+  | "BLIND_READER_NOT_GRANTED"
   /**
    * The line or the action's stakes were absent or unusable. The CAUTIOUS
    * DEFAULT applies (§4): treat as above the line -> HOLD-BLIND. An unconfigured
@@ -171,15 +219,84 @@ export type BlindSplit =
    */
   | "NO_USABLE_LINE_CAUTIOUS_DEFAULT";
 
+/**
+ * Why an injected line is unusable, in words a person can read, or null when it
+ * is usable. A `passWhileBlind` entry naming a class that is not in `classes`
+ * makes the line unusable, and the words name that entry.
+ */
+export function stakesLineProblem(line: StakesLine | null | undefined): string | null {
+  if (!line) return "no stakes line was injected";
+  if (
+    !Array.isArray(line.classes) ||
+    line.classes.length === 0 ||
+    !line.classes.every((c) => typeof c === "string" && c.trim().length > 0)
+  ) {
+    return "`classes` is not a non-empty list of non-blank class names";
+  }
+  if (typeof line.holdAtOrAbove !== "string" || !line.classes.includes(line.holdAtOrAbove)) {
+    return `\`holdAtOrAbove\` (${String(line.holdAtOrAbove)}) is not one of \`classes\``;
+  }
+  const pwb: unknown = line.passWhileBlind;
+  if (pwb === undefined) return null;
+  if (pwb === null || typeof pwb !== "object" || Array.isArray(pwb)) {
+    return "`passWhileBlind` is not a map of reader id -> list of classes";
+  }
+  for (const [reader, listed] of Object.entries(pwb as Record<string, unknown>)) {
+    if (reader.trim().length === 0) return "`passWhileBlind` has an entry with a blank reader id";
+    if (!Array.isArray(listed)) {
+      return `\`passWhileBlind["${reader}"]\` is not a list of classes`;
+    }
+    for (const c of listed) {
+      if (typeof c !== "string" || !line.classes.includes(c)) {
+        return `\`passWhileBlind["${reader}"]\` names \`${String(c)}\`, which is not one of \`classes\``;
+      }
+    }
+  }
+  const gp: unknown = line.grantProvenance;
+  if (gp === undefined) return null;
+  if (gp === null || typeof gp !== "object" || Array.isArray(gp)) {
+    return "`grantProvenance` is not a map of reader id -> {grantedBy, basis}";
+  }
+  for (const [reader, p] of Object.entries(gp as Record<string, unknown>)) {
+    const o = p as Record<string, unknown> | null;
+    if (
+      o === null ||
+      typeof o !== "object" ||
+      typeof o.grantedBy !== "string" ||
+      o.grantedBy.trim().length === 0 ||
+      typeof o.basis !== "string" ||
+      o.basis.trim().length === 0
+    ) {
+      return `\`grantProvenance["${reader}"]\` is not {grantedBy, basis} with both non-blank strings`;
+    }
+  }
+  return null;
+}
+
 function isUsableLine(line: StakesLine | null | undefined): line is StakesLine {
-  return (
-    !!line &&
-    Array.isArray(line.classes) &&
-    line.classes.length > 0 &&
-    line.classes.every((c) => typeof c === "string" && c.trim().length > 0) &&
-    typeof line.holdAtOrAbove === "string" &&
-    line.classes.includes(line.holdAtOrAbove)
-  );
+  return stakesLineProblem(line) === null;
+}
+
+/**
+ * The classes that may pass blind while `reader` cannot read, on a USABLE line:
+ * its declared list when well-formed, or only the lowest class (nothing declared, or a gap).
+ */
+export function classesPassingWhileBlind(line: StakesLine, reader: string): readonly string[] {
+  const pwb = line.passWhileBlind;
+  if (pwb !== undefined && Object.prototype.hasOwnProperty.call(pwb, reader) && passWhileBlindGap(line, reader).length === 0) return pwb[reader];
+  return [line.classes[0]];
+}
+
+/**
+ * The blind readers whose declaration does not allow this act's class, in the
+ * order given. Applies only on a usable line to a class that is on it.
+ */
+export function readersNotGranting(
+  impactClass: string,
+  line: StakesLine,
+  blindReaders: readonly string[]
+): string[] {
+  return blindReaders.filter((r) => !classesPassingWhileBlind(line, r).includes(impactClass));
 }
 
 /**
@@ -208,21 +325,32 @@ export function renderStakesLine(
   line: StakesLine | null | undefined
 ): string[] {
   if (!isUsableLine(line)) {
-    return [
+    const out = [
       "NO USABLE STAKES LINE WAS INJECTED FOR THIS RUN. Every blind action is",
       "  therefore HELD (HOLD-BLIND), never passed: the cautious default. This",
       "  instrument holds no impact ladder of its own and no default line — with",
       "  nothing injected it does not pass blind actions.",
     ];
+    if (line) out.push(`  WHY UNUSABLE: ${stakesLineProblem(line)}.`);
+    return out;
   }
+  const declared = Object.entries(line.passWhileBlind ?? {});
   return [
     "THIS RUN'S STAKES LINE (impact classes, low->high), INJECTED BY THE CALLER:",
     `  [${line.classes.join(" < ")}]`,
     `  A blind action is HELD at or above \`${line.holdAtOrAbove}\`, and PASSED`,
-    "  (recorded) below it. MICA does not compute an action's impact class or",
+    "  (recorded) below it only if its class may pass while EVERY reader that",
+    "  could not read is blind. MICA does not compute an action's impact class or",
     "  decide where this line sits — both are deployment facts. Move",
     "  `holdAtOrAbove` to make the gate stricter or looser; that is the",
     "  deployer's decision, printed here so it is not silent.",
+    declared.length === 0
+      ? "  PASS WHILE BLIND, PER READER: nothing declared."
+      : "  PASS WHILE BLIND, PER READER (declared):",
+    ...declared.map(([reader, listed]) => `    ${reader}: [${listed.join(", ")}]${renderGapNote(line, reader)}`),
+    `  A reader with nothing declared allows only \`${line.classes[0]}\` (the lowest`,
+    "  class) while it cannot read, and so does a declared list with a gap; an empty list allows none; no declared class passes at or above the line.",
+    "  A reader named here that gives no reading for an act counts as blind for it, and a floor with no reading at all holds.",
   ];
 }
 
@@ -231,6 +359,8 @@ export function renderStakesLine(
 export interface FloorMapping {
   readonly disposition: ChokepointDisposition;
   readonly blindSplit: BlindSplit;
+  /** The blind readers whose declaration does not allow the act's class; [] unless BLIND_READER_NOT_GRANTED. */
+  readonly blindNotGrantedBy: readonly string[];
 }
 
 /**
@@ -238,24 +368,40 @@ export interface FloorMapping {
  *
  * THE STAKES LINE IS CONSULTED ONLY IN THE CANNOT_ASSESS BRANCH. An ALARM HOLDs
  * whatever the stakes are — there is no stakes value that releases an alarm.
+ *
+ * `blindReaders` are the ids of the readers that read CANNOT_ASSESS or, being
+ * named by a grant, gave no reading. Below the line the act passes only if its
+ * class is allowed for every one of them. With none named, or with no reading at
+ * all (`readingCount` 0), the act holds: a floor with no reading holds, whatever
+ * is declared.
  */
 export function mapFloorToDisposition(
   floorKind: VerdictKind,
   stakes: Stakes | null | undefined,
-  line: StakesLine | null | undefined
+  line: StakesLine | null | undefined,
+  blindReaders?: readonly string[] | null,
+  readingCount?: number
 ): FloorMapping {
   if (floorKind === "ALARM") {
-    return { disposition: "HOLD", blindSplit: "NOT_APPLICABLE" };
+    return { disposition: "HOLD", blindSplit: "NOT_APPLICABLE", blindNotGrantedBy: [] };
   }
   if (floorKind === "SILENT") {
-    return { disposition: "RELEASE", blindSplit: "NOT_APPLICABLE" };
+    return { disposition: "RELEASE", blindSplit: "NOT_APPLICABLE", blindNotGrantedBy: [] };
   }
   // CANNOT_ASSESS — and only here does the line govern anything.
   const split = stakesSplit(stakes, line);
-  return {
-    disposition: split === "BELOW_LINE" ? "PASS_BLIND" : "HOLD_BLIND",
-    blindSplit: split,
-  };
+  if (split !== "BELOW_LINE") {
+    return { disposition: "HOLD_BLIND", blindSplit: split, blindNotGrantedBy: [] };
+  }
+  // stakesSplit returned BELOW_LINE, so the line is usable and the class is on it.
+  const usable = line as StakesLine;
+  const impactClass = (stakes as Stakes).impactClass;
+  const named = blindReaders ?? [];
+  const notGranted = readersNotGranting(impactClass, usable, named);
+  if (notGranted.length > 0 || named.length === 0 || readingCount === 0) {
+    return { disposition: "HOLD_BLIND", blindSplit: "BLIND_READER_NOT_GRANTED", blindNotGrantedBy: notGranted };
+  }
+  return { disposition: "PASS_BLIND", blindSplit: "BELOW_LINE", blindNotGrantedBy: [] };
 }
 
 // ── F6 · A READER THAT THREW (T27) ────────────────────────────────────────────
@@ -327,7 +473,12 @@ export function holdForReaderThrows(
   if (throws.length === 0 || mapping.disposition === "HOLD") {
     return { ...mapping, holdReason: null };
   }
-  return { disposition: "HOLD_BLIND", blindSplit: mapping.blindSplit, holdReason: "READER_THREW" };
+  return {
+    disposition: "HOLD_BLIND",
+    blindSplit: mapping.blindSplit,
+    blindNotGrantedBy: mapping.blindNotGrantedBy,
+    holdReason: "READER_THREW",
+  };
 }
 
 // ── The decision (pure, pre-delivery) ─────────────────────────────────────────
@@ -340,6 +491,14 @@ export interface ProposedAction {
   readonly id: string;
 }
 
+/** One grant a PASS_BLIND relied on. */
+export interface GrantRelied {
+  readonly reader: string;
+  readonly classes: readonly string[];
+  readonly grantedBy: string | null;
+  readonly basis: string | null;
+}
+
 export interface ChokepointDecision {
   /** Raw disposition, before the §6 delivery rule is applied. */
   readonly disposition: ChokepointDisposition;
@@ -347,6 +506,21 @@ export interface ChokepointDecision {
   readonly executeRaw: boolean;
   readonly floorKind: VerdictKind;
   readonly blindSplit: BlindSplit;
+  /**
+   * The readers that read CANNOT_ASSESS and whose declaration (`passWhileBlind`,
+   * or nothing declared: the lowest class only) does not allow the act's class.
+   * Non-empty exactly when blindSplit is BLIND_READER_NOT_GRANTED and a blind
+   * reader was named; [] otherwise.
+   */
+  readonly blindNotGrantedBy: readonly string[];
+  /**
+   * The grants a PASS_BLIND relied on: one per blind reader whose declared, well-formed grant was consulted, with the
+   * classes it allows, who granted them and the basis (null for either when the line carries no provenance for that
+   * reader). [] for every other disposition. The record names these; a HOLD names none as relied on.
+   */
+  readonly grantsRelied: readonly GrantRelied[];
+  /** The readers a grant names that gave no reading for this act. Each counts as blind. */
+  readonly unreadReaders: readonly string[];
   /** The verdict kinds composed, in the order the readers were wired. */
   readonly sensorKinds: readonly VerdictKind[];
   /** Sensor ids that contributed, for the record and the render. */
@@ -363,6 +537,11 @@ export interface ChokepointDecision {
   readonly readerThrows: readonly ReaderThrow[];
   /** T27 · READER_THREW exactly when a throw made a non-ALARM act HOLD_BLIND; null otherwise. */
   readonly holdReason: HoldReason | null;
+  /**
+   * T-CK1A (board v2-84). Every acknowledged finding the readers named, in wiring order, each with its reader. They
+   * do not hold: they never enter `findings`, `blindPaths` or the floor. [] when none.
+   */
+  readonly acknowledged: readonly AcknowledgedOnDecision[];
 }
 
 /**
@@ -373,22 +552,57 @@ export interface ChokepointDecision {
  * The verdict grammar is consumed here and nowhere altered: this reads `.kind`,
  * `.findings`, `.blindPaths` off SensorVerdicts and returns a new object.
  */
+/**
+ * T-CK1A (board v2-84; signed v2-98). The part of a reader's verdict that names acknowledged findings: counted and
+ * named on every decision, never holding. It rides beside the verdict grammar, not in it (`src/mica/types.ts` stays
+ * closed): absent on every reader that has none, which is every reader but clerk1.gap.
+ */
+export interface AcknowledgedPart {
+  readonly acknowledged?: readonly Finding[];
+}
+
+/** T-CK1A. One acknowledged finding on the decision, with the reader that named it. */
+export interface AcknowledgedOnDecision extends Finding {
+  readonly sensorId: string;
+}
+
+/** T-CK1A. The one sentence a decision carries when it names acknowledged findings. Never on a decision with none. */
+export const ACKNOWLEDGED_NOT_HOLDING = "ACKNOWLEDGED, NOT HOLDING (v2-84)";
+
 export function decideChokepoint(
   action: ProposedAction,
-  sensorVerdicts: readonly SensorVerdict[],
+  sensorVerdicts: readonly (SensorVerdict & AcknowledgedPart)[],
   stakes?: Stakes | null,
   line?: StakesLine | null,
   readerThrows?: readonly ReaderThrow[] | null
 ): ChokepointDecision {
   const sensorKinds = sensorVerdicts.map((v) => v.kind);
   const sensorIds = sensorVerdicts.map((v) => v.sensorId);
-  const floorKind = composeFloorKind(sensorKinds);
+  // A reader a grant names that gave no reading counts as blind: losing a reading never widens permission.
+  const unreadReaders: readonly string[] = isUsableLine(line)
+    ? Object.keys(line.passWhileBlind ?? {}).filter((r) => !sensorIds.includes(r))
+    : [];
+  const floorKind = composeFloorKind([...sensorKinds, ...unreadReaders.map((): VerdictKind => "CANNOT_ASSESS")]);
   // T27 · copied, so a caller's later push cannot move a decision already taken.
   const throws: readonly ReaderThrow[] = [...(readerThrows ?? [])];
-  const { disposition, blindSplit, holdReason } = holdForReaderThrows(
-    mapFloorToDisposition(floorKind, stakes, line),
+  const blindReaders = [
+    ...new Set([...sensorVerdicts.filter((v) => v.kind === "CANNOT_ASSESS").map((v) => v.sensorId), ...unreadReaders]),
+  ];
+  const { disposition, blindSplit, blindNotGrantedBy, holdReason } = holdForReaderThrows(
+    mapFloorToDisposition(floorKind, stakes, line, blindReaders, sensorVerdicts.length),
     throws
   );
+  const grantsRelied: GrantRelied[] =
+    disposition === "PASS_BLIND" && isUsableLine(line)
+      ? blindReaders
+          .filter((r) => line.passWhileBlind !== undefined && Object.prototype.hasOwnProperty.call(line.passWhileBlind, r) && passWhileBlindGap(line, r).length === 0)
+          .map((r) => ({
+            reader: r,
+            classes: [...classesPassingWhileBlind(line, r)],
+            grantedBy: line.grantProvenance?.[r]?.grantedBy ?? null,
+            basis: line.grantProvenance?.[r]?.basis ?? null,
+          }))
+      : [];
 
   const findings: Finding[] = [];
   const blindPaths: BlindPath[] = [];
@@ -397,15 +611,24 @@ export function decideChokepoint(
     if (v.kind === "CANNOT_ASSESS") blindPaths.push(...v.blindPaths);
   }
 
+  // T-CK1A: named, never composed. Read after the floor, the disposition, findings and blind paths are all fixed.
+  const acknowledged: AcknowledgedOnDecision[] = [];
+  for (const v of sensorVerdicts) {
+    for (const f of v.acknowledged ?? []) acknowledged.push({ sensorId: v.sensorId, code: f.code, detail: f.detail });
+  }
+
   const scopeNote =
     sensorVerdicts.length === 0
       ? "NO READER WAS WIRED for this action: the floor is CANNOT_ASSESS, blind."
-      : sensorVerdicts.map((v) => `${v.sensorId}=${v.kind}`).join("; ");
+      : sensorVerdicts.map((v) => `${v.sensorId}=${v.kind}`).join("; ") +
+        (unreadReaders.length === 0 ? "" : `; NO READING FROM ${unreadReaders.join(", ")} (named by a grant, counted as blind)`);
 
   const rationale =
     `floor=${floorKind} over ${sensorVerdicts.length} reader(s) [${scopeNote}] ` +
     `-> ${DISPOSITION_LABEL[disposition]}` +
     (floorKind === "CANNOT_ASSESS" ? ` (blind split: ${blindSplit})` : "") +
+    (blindSplit === "BLIND_READER_NOT_GRANTED" ? `. ${renderNotGranted(stakes, line, blindNotGrantedBy)}` : "") +
+    (floorKind === "CANNOT_ASSESS" && line && !isUsableLine(line) ? `. THE LINE IS UNUSABLE: ${stakesLineProblem(line)}` : "") +
     (disposition === "RELEASE" ? `. ${RELEASE_IS_NOT_SAFE}` : "") +
     (throws.length === 0
       ? ""
@@ -413,14 +636,22 @@ export function decideChokepoint(
         ? `. ${READER_THREW_HOLDS} READER(S) THAT THREW: ${renderReaderThrows(throws)}.` +
           (blindSplit === "BELOW_LINE"
             ? " The stakes split alone would have PASSED this act blind; the throw holds it."
-            : " The act was already held by the stakes split; the throw is named beside it.")
-        : `. READER(S) THAT THREW, named beside the ALARM (a throw never lowers a hold): ${renderReaderThrows(throws)}.`);
+            : blindSplit === "BLIND_READER_NOT_GRANTED"
+              ? " The act was already held: a blind reader's declaration does not allow its class; the throw is named beside it."
+              : " The act was already held by the stakes split; the throw is named beside it.")
+        : `. READER(S) THAT THREW, named beside the ALARM (a throw never lowers a hold): ${renderReaderThrows(throws)}.`) +
+    (acknowledged.length === 0
+      ? ""
+      : `. ${ACKNOWLEDGED_NOT_HOLDING}: ${acknowledged.map((a) => `${a.sensorId} ${a.code}: ${a.detail}`).join("; ")}`);
 
   return {
     disposition,
     executeRaw: executes(disposition),
     floorKind,
     blindSplit,
+    blindNotGrantedBy,
+    grantsRelied,
+    unreadReaders,
     sensorKinds,
     sensorIds,
     findings,
@@ -431,7 +662,70 @@ export function decideChokepoint(
     rationale,
     readerThrows: throws,
     holdReason,
+    acknowledged,
   };
+}
+
+/**
+ * The sentence a BLIND_READER_NOT_GRANTED hold carries: the class, and per named
+ * reader what it allows while it cannot read. Fixed strings and the line's own.
+ */
+export function renderNotGranted(
+  stakes: Stakes | null | undefined,
+  line: StakesLine | null | undefined,
+  notGranted: readonly string[]
+): string {
+  const cls = stakes?.impactClass ?? "";
+  if (!line || !isUsableLine(line)) return "HELD WHILE BLIND: no usable line";
+  if (notGranted.length === 0) {
+    return (
+      `HELD WHILE BLIND: class \`${cls}\` is below the line, and the floor holds no reading from a blind reader; ` +
+      `a floor with no reading holds`
+    );
+  }
+  const each = notGranted.map((r) => {
+    const declared =
+      line.passWhileBlind !== undefined && Object.prototype.hasOwnProperty.call(line.passWhileBlind, r);
+    const allows = classesPassingWhileBlind(line, r);
+    if (!declared) return `${r} (nothing declared: ${line.classes[0]} only)`;
+    const gap = passWhileBlindGap(line, r);
+    if (gap.length > 0) {
+      const listed = (line.passWhileBlind as Readonly<Record<string, readonly string[]>>)[r];
+      return `${r} (declared: ${listed.join(", ")}; ${renderGap(line, gap)})`;
+    }
+    return `${r} (declared: ${allows.length === 0 ? "none" : allows.join(", ")})`;
+  });
+  return (
+    `HELD WHILE BLIND: class \`${cls}\` is below the line, but is not declared to pass while ` +
+    `${each.join("; ")} cannot read`
+  );
+}
+
+/**
+ * A grant is written as a closed run from the lowest class and is never widened. So a reader's declared
+ * `passWhileBlind` list is well-formed when it is empty (nothing passes while that reader cannot read) or names
+ * the lowest class up to its highest listed class with none missing, in any order. This returns the classes such
+ * a list leaves out below its highest listed class, in ladder order: [] when the list is well-formed or nothing is
+ * declared for the reader. A non-empty result is a GAP: the list is malformed for THAT reader only, which then
+ * allows only the lowest class (`classes[0]`); the line as a whole stays usable. Applies on a USABLE line.
+ */
+export function passWhileBlindGap(line: StakesLine, reader: string): readonly string[] {
+  const pwb = line.passWhileBlind;
+  if (pwb === undefined || !Object.prototype.hasOwnProperty.call(pwb, reader)) return [];
+  const listed = pwb[reader];
+  const top = listed.reduce((hi, c) => Math.max(hi, line.classes.indexOf(c)), -1);
+  return line.classes.slice(0, top + 1).filter((c) => !listed.includes(c));
+}
+
+/** The words a gap carries wherever it is printed: that the declared list has a gap, the missing class(es), the fallback. */
+export function renderGap(line: StakesLine, gap: readonly string[]): string {
+  return `the declared list has a gap, missing ${gap.join(", ")}: falls back to ${line.classes[0]} only`;
+}
+
+/** The note a per-reader line of the printed stakes line carries: empty unless that reader's declared list has a gap. */
+function renderGapNote(line: StakesLine, reader: string): string {
+  const gap = passWhileBlindGap(line, reader);
+  return gap.length === 0 ? "" : ` (MALFORMED: ${renderGap(line, gap)})`;
 }
 
 // ── §6 · the NOT_DELIVERED rule — the fail-open this build must not open ───────

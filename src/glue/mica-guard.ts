@@ -109,6 +109,9 @@ export const USAGE = [
   "                                  accepted from --sensor-config (see below).",
   "  --clerk-store <dir>             wires the clerk gap reader.",
   "  --clerk-pubkey <path|base64>    trust anchor for that store's chain verification.",
+  "  --clerk-pubkey-fingerprint <h>  SHA-256 of that key's base64 text, 64 lowercase hex.",
+  "                                  A key that does not hash to it is refused; a key with",
+  "                                  no fingerprint is not used as a trust anchor.",
   "  --now <wall_ms>                 read time for the gap read. Default: this clock.",
   "  --stakes-class <c>              THIS action's impact class. Caller-supplied.",
   "  --line-classes <a,b,c>          the impact ladder, low->high. NO DEFAULT LADDER.",
@@ -183,6 +186,7 @@ const FLAGS_WITH_VALUES = [
   "--clerk-clock-stamps",
   "--clerk-store",
   "--clerk-pubkey",
+  "--clerk-pubkey-fingerprint",
   "--now",
   "--stakes-class",
   "--line-classes",
@@ -412,6 +416,7 @@ export function parseArgs(argv: readonly string[]): GuardArgs {
   let clockStampsPath: string | undefined;
   let clerkStore: string | undefined;
   let clerkPubkey: string | undefined;
+  let clerkPubkeyFingerprint: string | undefined;
   let now: number | undefined;
   let stakesClass: string | undefined;
   let lineClasses: string[] | undefined;
@@ -475,6 +480,9 @@ export function parseArgs(argv: readonly string[]): GuardArgs {
         break;
       case "--clerk-pubkey":
         clerkPubkey = value;
+        break;
+      case "--clerk-pubkey-fingerprint":
+        clerkPubkeyFingerprint = value;
         break;
       case "--now":
         now = Number(value);
@@ -726,6 +734,7 @@ export function parseArgs(argv: readonly string[]): GuardArgs {
     } as WireOptions["sig"],
     clerkStore,
     clerkPubkey,
+    clerkPubkeyFingerprint,
     now,
     line,
     stakesClass,

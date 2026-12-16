@@ -250,6 +250,121 @@ export interface DecisionFinalRecord {
   readonly hash: string;
 }
 
+// ── the decision object's format version ──────────────────────────────────────
+//
+// The decision object inside a DECISION_FINAL is hashed whole (`decisionHash`), so a field added to it is a new
+// shape under a new hash. Every decision built from format 2 on names its format in `formatVersion`; a decision
+// without the key is format 1 (every decision booked before the key existed). A reader of a decision checks it
+// against the shape of ITS format and reads an unknown format as unreadable, with the value named.
+
+/** The format the builders in `evaluate-and-record.ts` write. */
+export const DECISION_FORMAT_VERSION = 2;
+
+/** The keys format 2 adds to the decision object. A format-1 decision carries none of them. */
+export const DECISION_FORMAT_2_ADDED_KEYS: readonly string[] = ["formatVersion", "legs", "harmGrants", "kappaCode", "grantsRelied"];
+
+/** Every key of a format-2 decision object, `decisionHash` included. */
+export const DECISION_FORMAT_2_KEYS: readonly string[] = [
+  "identity",
+  "disposition",
+  "execute",
+  "floorKind",
+  "blindSplit",
+  "grantsRelied",
+  "narrowed",
+  "rationale",
+  "findings",
+  "blindPaths",
+  "readings",
+  "bindingMinimum",
+  "sigF3",
+  "legs",
+  "harmGrants",
+  "kappaCode",
+  "seq",
+  "declarationBinding",
+  "formatVersion",
+  "decisionHash",
+];
+
+/** What a reader of a decision may do with it: read it as format 1 or 2, or not read it, with the reason. */
+export type DecisionFormat =
+  | { readonly kind: "FORMAT_1" }
+  | { readonly kind: "FORMAT_2" }
+  | { readonly kind: "UNKNOWN_FORMAT"; readonly formatVersion: unknown; readonly reason: string }
+  | { readonly kind: "SHAPE_MISMATCH"; readonly formatVersion: 1 | 2; readonly reason: string };
+
+/**
+ * The format of one decision object, checked against the shape of that format.
+ *
+ * Format 1 has no closed key set (its keys grew over time: `readings`, `bindingMinimum`, `sigF3` each joined
+ * later), so a format-1 decision is checked only for carrying none of format 2's added keys. Format 2 is checked
+ * for exactly its key set and for the kind tag on each added field.
+ */
+export function readDecisionFormat(decision: Record<string, unknown>): DecisionFormat {
+  const has = (k: string): boolean => Object.prototype.hasOwnProperty.call(decision, k);
+  if (!has("formatVersion")) {
+    const carried = DECISION_FORMAT_2_ADDED_KEYS.filter(has);
+    return carried.length === 0
+      ? { kind: "FORMAT_1" }
+      : {
+          kind: "SHAPE_MISMATCH",
+          formatVersion: 1,
+          reason: `the decision names no formatVersion (format 1) and carries format 2's ${carried.join(", ")}.`,
+        };
+  }
+  const v = decision.formatVersion;
+  if (v !== 2) {
+    return {
+      kind: "UNKNOWN_FORMAT",
+      formatVersion: v,
+      reason: `the decision names formatVersion ${JSON.stringify(v) ?? String(v)}, which this reader does not know; it is not read as any known format.`,
+    };
+  }
+  if (!hasExactKeys(decision as Parsed, DECISION_FORMAT_2_KEYS)) {
+    const missing = DECISION_FORMAT_2_KEYS.filter((k) => !has(k));
+    const extra = Object.keys(decision).filter((k) => !DECISION_FORMAT_2_KEYS.includes(k));
+    return {
+      kind: "SHAPE_MISMATCH",
+      formatVersion: 2,
+      reason: `the decision names formatVersion 2 and its keys differ from format 2's: missing [${missing.join(", ")}], extra [${extra.join(", ")}].`,
+    };
+  }
+  const legsOk =
+    Array.isArray(decision.legs) &&
+    decision.legs.every(
+      (l: unknown) => isObject(l) && isString(l.reader) && isEnum(l.state, ["READ", "NOT_WIRED", "NOT_READ"])
+    );
+  const grantsOk =
+    isObject(decision.harmGrants) && isEnum(decision.harmGrants.kind, ["NO_HARM_READER", "NOT_GIVEN", "GIVEN"]);
+  const kc: unknown = decision.kappaCode;
+  const kappaOk =
+    isObject(kc) &&
+    (kc.kind === "READ"
+      ? hasExactKeys(kc as Parsed, ["kind", "code"]) && isString(kc.code) && (kc.code as string).length > 0
+      : isEnum(kc.kind, ["NOT_WIRED", "THREW"]) && hasExactKeys(kc as Parsed, ["kind", "reason"]) && isString(kc.reason));
+  const reliedOk =
+    Array.isArray(decision.grantsRelied) &&
+    decision.grantsRelied.every(
+      (g: unknown) =>
+        isObject(g) &&
+        hasExactKeys(g as Parsed, ["reader", "classes", "grantedBy", "basis"]) &&
+        isString(g.reader) &&
+        Array.isArray(g.classes) &&
+        g.classes.every(isString) &&
+        (g.grantedBy === null || isString(g.grantedBy)) &&
+        (g.basis === null || isString(g.basis))
+    );
+  if (!legsOk || !grantsOk || !kappaOk || !reliedOk) {
+    return {
+      kind: "SHAPE_MISMATCH",
+      formatVersion: 2,
+      reason: `the decision names formatVersion 2 and its ${!legsOk ? "legs" : !grantsOk ? "harmGrants" : !kappaOk ? "kappaCode" : "grantsRelied"} field is not format 2's shape.`,
+    };
+  }
+  return { kind: "FORMAT_2" };
+}
+
 export interface ProjectionMarkerRecord {
   readonly recordType: "PROJECTION_DONE" | "PROJECTION_FAILED";
   readonly sequenceNumber: number;
@@ -448,6 +563,13 @@ export type JournalLoadState =
   | "FIRST_BOOT_OR_ERASED"
   | "CANNOT_VERIFY";
 
+/**
+ * The load states on which the chain's records may be answered from: the chain verified (`LOADED_VERIFIED`), there is
+ * no chain yet (`FIRST_BOOT_OR_ERASED`), or the journal lives in memory only. Every other state, a future one included,
+ * is a journal that did not verify: the guard compares against these, never against one failure word.
+ */
+export const JOURNAL_VERIFIED_LOAD_STATES: readonly JournalLoadState[] = ["LOADED_VERIFIED", "FIRST_BOOT_OR_ERASED", "IN_MEMORY"];
+
 export interface JournalQuarantine {
   readonly raw: string;
   readonly detail: string;
@@ -460,6 +582,48 @@ export interface DecisionJournalOptions {
 }
 
 export type ProjectionState = "DONE" | "FAILED" | "PENDING";
+
+// ── R-33 · the join from a floor-trail line to its decision ──────────────────
+
+/** The eight fields a floor-trail line shares with the DECISION_PREPARED reading it was written from. */
+export const FLOOR_READING_KEYS: readonly string[] = [
+  "timestamp",
+  "actionId",
+  "disposition",
+  "floorKind",
+  "blindSplit",
+  "impactClass",
+  "sensorIds",
+  "sensorKinds",
+];
+
+/**
+ * What a floor-trail line joins to in this journal. The trail file is written strictly after DECISION_FINAL from
+ * the identity's DECISION_PREPARED floor reading, field for field, so a line is joined by those eight fields: they
+ * name the PREPARED record, whose identity names the FINAL.
+ */
+export type FloorReadingJoin =
+  | { readonly kind: "FINAL"; readonly record: DecisionFinalRecord }
+  | { readonly kind: "NOT_A_FLOOR_READING"; readonly reason: string }
+  | { readonly kind: "NO_PREPARED_READING"; readonly reason: string }
+  | { readonly kind: "NO_FINAL_DECISION"; readonly identity: DecisionIdentity; readonly reason: string }
+  | { readonly kind: "AMBIGUOUS"; readonly identities: readonly DecisionIdentity[]; readonly reason: string };
+
+export const FLOOR_LINE_NOT_A_READING =
+  "the line does not carry the eight floor-reading fields in their types, so it names no DECISION_PREPARED reading.";
+export const FLOOR_LINE_NO_PREPARED =
+  "no DECISION_PREPARED record in the verified chain carries this floor reading.";
+export const FLOOR_LINE_NO_FINAL =
+  "the DECISION_PREPARED record carrying this floor reading belongs to an identity with no DECISION_FINAL in the " +
+  "verified chain.";
+export const FLOOR_LINE_AMBIGUOUS =
+  "DECISION_PREPARED records of more than one identity carry this exact floor reading; the line names no one decision.";
+
+function floorReadingKey(reading: PreparedFloorReading): string {
+  const picked: Record<string, unknown> = {};
+  for (const k of FLOOR_READING_KEYS) picked[k] = (reading as unknown as Record<string, unknown>)[k];
+  return canonicalJson(picked);
+}
 
 export class DecisionJournal {
   private readonly chain: JournalRecord[] = [];
@@ -495,6 +659,8 @@ export class DecisionJournal {
     string,
     (DecisionPreparedRecord | PassBlindPreparedRecord)[]
   >();
+  /** R-33. Canonical JSON of a DECISION_PREPARED floor reading -> the identities whose PREPARED lines carry it. */
+  private readonly identitiesByFloorReading = new Map<string, Map<string, DecisionIdentity>>();
   private readonly projectionStateByIdentity = new Map<
     string,
     Map<ProjectionKind, ProjectionState>
@@ -598,18 +764,46 @@ export class DecisionJournal {
     return { valid: true, brokenAt: null };
   }
 
-  /** Rebuild finalByIdentity / preparedByIdentity / projectionState from the chain. */
+  /**
+   * True when the journal did not verify on load. On such a journal the chain
+   * holds whatever records were read, the chain does not vouch for any of them,
+   * and no read surface below answers from them: every lookup returns its
+   * "nothing" value, and `getLoadState()` / `getLastError()` say why. The
+   * records stay reachable for forensics only, through
+   * `getUnverifiedRecordsForForensics()`.
+   */
+  private notVerified(): boolean {
+    return !JOURNAL_VERIFIED_LOAD_STATES.includes(this.loadState);
+  }
+
+  /** True when the journal did not verify on load: any load state that is not one of `JOURNAL_VERIFIED_LOAD_STATES`. */
+  didNotVerify(): boolean {
+    return this.notVerified();
+  }
+
+  /**
+   * Rebuild finalByIdentity / preparedByIdentity / projectionState from the
+   * chain. On a journal that did not verify, nothing is indexed.
+   */
   private replay(): void {
     this.finalByIdentity.clear();
     this.finalByDecisionHash.clear();
     this.preparedByIdentity.clear();
+    this.identitiesByFloorReading.clear();
     this.projectionStateByIdentity.clear();
+    if (this.notVerified()) return;
     for (const rec of this.chain) {
       const key = identityKey(rec.identity);
       if (rec.recordType === "DECISION_PREPARED" || rec.recordType === "PASSBLIND_PREPARED") {
         const list = this.preparedByIdentity.get(key) ?? [];
         list.push(rec);
         this.preparedByIdentity.set(key, list);
+        if (rec.recordType === "DECISION_PREPARED") {
+          const fk = floorReadingKey(rec.floorReading);
+          const ids = this.identitiesByFloorReading.get(fk) ?? new Map<string, DecisionIdentity>();
+          ids.set(key, rec.identity);
+          this.identitiesByFloorReading.set(fk, ids);
+        }
       } else if (rec.recordType === "DECISION_FINAL") {
         this.finalByIdentity.set(key, rec);
         this.finalByDecisionHash.set(rec.decisionHash, rec);
@@ -642,11 +836,32 @@ export class DecisionJournal {
     return this.quarantine;
   }
 
+  /**
+   * Every record of the verified chain, in order. EMPTY when the journal did
+   * not verify: an empty answer here is "no decision" only when
+   * `getLoadState()` is not CANNOT_VERIFY.
+   */
   getAll(): readonly JournalRecord[] {
+    if (this.notVerified()) return [];
     return this.chain;
   }
 
-  /** The authoritative decision for an identity, or null if none is FINAL yet. */
+  /**
+   * FORENSICS ONLY. The records read from a journal that did not verify, in
+   * file order, up to the point loading stopped. The chain does not vouch for
+   * any of them; nothing in the machine decides, replays or repairs from this
+   * list. Empty when the journal verified (read `getAll()` then).
+   */
+  getUnverifiedRecordsForForensics(): readonly JournalRecord[] {
+    if (!this.notVerified()) return [];
+    return this.chain;
+  }
+
+  /**
+   * The authoritative decision for an identity, or null if none is FINAL yet.
+   * Null also when the journal did not verify; `getLoadState()` tells the two
+   * apart.
+   */
   findFinal(identity: DecisionIdentity): DecisionFinalRecord | null {
     return this.finalByIdentity.get(identityKey(identity)) ?? null;
   }
@@ -656,16 +871,37 @@ export class DecisionJournal {
    * `decisionHash`, or null.
    *
    * NULL IS NOT "NO SUCH DECISION" ON ITS OWN, and a caller that renders it as
-   * such is wrong in the one case that matters. This map is built from
-   * `this.chain`, and `this.chain` is whatever `loadFromDisk()` could verify:
-   * on `CANNOT_VERIFY` the chain stops at the break and everything after it is
-   * absent from every index here. A caller must read `getLoadState()` beside
-   * this answer and say which of the two it is holding — "the journal does not
-   * contain this decision" and "the journal could not be verified past line N"
-   * are different facts and only one of them is about the decision.
+   * such is wrong in the one case that matters. On `CANNOT_VERIFY` nothing is
+   * indexed, so every lookup here returns null whatever the file holds. A
+   * caller must read `getLoadState()` beside this answer and say which of the
+   * two it is holding: "the journal does not contain this decision" and "the
+   * journal did not verify" are different facts and only one of them is about
+   * the decision.
    */
   findFinalByDecisionHash(decisionHash: string): DecisionFinalRecord | null {
     return this.finalByDecisionHash.get(decisionHash) ?? null;
+  }
+
+  /**
+   * R-33. The FINAL decision a floor-trail line belongs to, joined through the DECISION_PREPARED floor reading the
+   * line was written from. Read-side only: no record carries anything new for it.
+   *
+   * Like `findFinalByDecisionHash`, every answer other than FINAL is about the VERIFIED CHAIN: on `CANNOT_VERIFY`
+   * the chain stops at the break, and a caller must read `getLoadState()` beside the answer.
+   */
+  findFinalForFloorLine(line: unknown): FloorReadingJoin {
+    if (this.notVerified()) return { kind: "NO_PREPARED_READING", reason: FLOOR_LINE_NO_PREPARED };
+    if (!isObject(line)) return { kind: "NOT_A_FLOOR_READING", reason: FLOOR_LINE_NOT_A_READING };
+    const picked: Record<string, unknown> = {};
+    for (const k of FLOOR_READING_KEYS) picked[k] = line[k];
+    if (!isFloorReading(picked)) return { kind: "NOT_A_FLOOR_READING", reason: FLOOR_LINE_NOT_A_READING };
+    const ids = this.identitiesByFloorReading.get(floorReadingKey(picked));
+    if (ids === undefined || ids.size === 0) return { kind: "NO_PREPARED_READING", reason: FLOOR_LINE_NO_PREPARED };
+    if (ids.size > 1) return { kind: "AMBIGUOUS", identities: [...ids.values()], reason: FLOOR_LINE_AMBIGUOUS };
+    const identity = [...ids.values()][0];
+    const record = this.findFinal(identity);
+    if (record === null) return { kind: "NO_FINAL_DECISION", identity, reason: FLOOR_LINE_NO_FINAL };
+    return { kind: "FINAL", record };
   }
 
   /**
@@ -707,9 +943,10 @@ export class DecisionJournal {
     return out;
   }
 
-  /** Every identity that has a DECISION_FINAL, in commit order. */
+  /** Every identity that has a DECISION_FINAL, in commit order. Empty when the journal did not verify. */
   allFinalIdentities(): readonly DecisionIdentity[] {
     const out: DecisionIdentity[] = [];
+    if (this.notVerified()) return out;
     for (const rec of this.chain) {
       if (rec.recordType === "DECISION_FINAL") out.push(rec.identity);
     }

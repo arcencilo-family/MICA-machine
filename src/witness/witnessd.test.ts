@@ -561,8 +561,11 @@ check("WD-D2 · the vintage line NEVER guesses, and never stops the daemon", () 
   assert.ok(vintage !== undefined, "the banner printed no vintage line");
   assert.match(String(vintage), /code vintage   : UNKNOWN — no VINTAGE file at /);
   assert.match(String(vintage), /Nothing here guesses/);
-  // The dev tree's HEAD must not appear anywhere in it, by construction.
-  assert.doesNotMatch(String(vintage), /\b[0-9a-f]{7,40}\b/);
+  // The dev tree's HEAD must not appear anywhere in it, by construction. The path
+  // is taken out first: a folder named with a date or a hash is not a guess.
+  const path = join(__dirname, "..", "..", "VINTAGE");
+  assert.ok(String(vintage).includes(`file at ${path}.`), String(vintage));
+  assert.doesNotMatch(String(vintage).replace(path, ""), /\b[0-9a-f]{7,40}\b/);
 });
 
 check("WD-E · the one sentence, and only the one sentence", () => {

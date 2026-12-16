@@ -42,10 +42,13 @@
 // kind — so its presence is proof the target event exists, and its absence
 // is never papered over by an unrelated event under the same identity.
 
+import { storePathRefusals, storePathRefusedRationale } from "./store-path-guard";
+import type { StorePathRefusal } from "./store-path-guard";
 import { readFileSync } from "fs";
-import type { ReaderFootingReading, WireOptions } from "./wire";
-import { bindingMinimumOf, footingsFromWiring, readingsFromWiring, wire } from "./wire";
-import type { SigF3Reading } from "./wire";
+import { resolve } from "path";
+import type { ReaderFootingReading, ReaderNotice, WireOptions } from "./wire";
+import { bindingMinimumOf, DECISION_JOURNAL_NOTICE_SOURCE, footingsFromWiring, readingsFromWiring, wire } from "./wire";
+import type { HarmGrantsReading, KappaCodeReading, SigF3Reading, TwoPartReading } from "./wire";
 import type { BindingMinimum, DecisionReading } from "./wire";
 import type { DispositionResult } from "../mica/chokepoint";
 import {
@@ -80,6 +83,7 @@ import type { Parsed } from "../mica/store/validate";
 import { maybeFailpoint } from "./failpoint";
 import {
   canonicalHash,
+  DECISION_FORMAT_VERSION,
   DecisionJournal,
   identityKey,
   isDeclarationBinding,
@@ -90,6 +94,7 @@ import type {
   DecisionIdentity,
   DecisionPreparedRecord,
   DeclarationBinding,
+  JournalLoadState,
   PassBlindPreparedRecord,
   PreparedFloorReading,
   PreparedPassBlindReading,
@@ -100,11 +105,23 @@ import type {
 /** Thrown by evaluateAndRecord itself for a malformed request — a library-level
  *  usage error, distinct from the CLI's own GuardInvocationError. */
 export class EvaluateAndRecordUsageError extends Error {
-  constructor(message: string) {
+  /** The typed reason, when the refusal has one: `NO_NOTICE_DESTINATION`. */
+  readonly reason: "NO_NOTICE_DESTINATION" | null;
+  constructor(message: string, reason: "NO_NOTICE_DESTINATION" | null = null) {
     super(message);
     this.name = "EvaluateAndRecordUsageError";
+    this.reason = reason;
   }
 }
+
+/**
+ * The journal guard holds an act on a journal that did not verify and says so by notice, so it refuses to start when
+ * nothing can carry the notice: no `noticeDir` and no `notifierOverride`. Thrown before any journal is opened.
+ */
+export const NO_NOTICE_DESTINATION_REFUSAL =
+  "evaluateAndRecord refuses to start without a notice destination (WireOptions.noticeDir, or notifierOverride): a " +
+  "decision journal that does not verify holds every act, and the seats learn of it only by notice. Declare where " +
+  "notices go.";
 
 function requireNonEmpty(label: string, value: string): void {
   if (value.trim().length === 0) {
@@ -434,8 +451,10 @@ export interface DeliveryStatus {
  *                      An empty `readers` here is a real finding: this wiring
  *                      built no log reader.
  *   NO_READING_TAKEN — this call returned a decision WITHOUT calling `wire()`.
- *                      There is exactly one such path (replay from an existing
- *                      DECISION_FINAL) and the honest answer for it is not an
+ *                      There are two such paths: a store-path refusal (a book
+ *                      on a pseudo-filesystem, HELD before anything opened), and
+ *                      replay from an existing DECISION_FINAL, for which the
+ *                      honest answer is not an
  *                      empty array: the footing that decision was taken under
  *                      belonged to the ORIGINAL call, the journal does not
  *                      record it, and reporting anything else here would be a
@@ -445,13 +464,107 @@ export type ReaderFootingsReport =
   | { readonly kind: "THIS_CALL"; readonly readers: readonly ReaderFootingReading[] }
   | { readonly kind: "NO_READING_TAKEN"; readonly reason: string };
 
-/** The one reason string a NO_READING_TAKEN report can carry today. */
+/** Why a store-path refusal took no reading: it was decided before any book or reader was opened. */
+export const STORE_PATH_REFUSED_TOOK_NO_READING =
+  "REFUSED BEFORE ANY BOOK OPENED: a declared book lies on a pseudo-filesystem (store-path-guard.ts), so this call " +
+  "constructed no reader and took no reading. The act is HELD for that reason alone.";
+
+/** The reason string a replay's NO_READING_TAKEN report carries. */
 export const REPLAY_TOOK_NO_READING =
   "REPLAYED from an existing DECISION_FINAL: this call constructed no reader and " +
   "took no reading. The footing this decision was originally evaluated under " +
   "belonged to the call that wrote the FINAL record; it is not stored in the " +
   "journal and is not reconstructable here. Nothing is reported rather than " +
   "another call's reading reported as this one's.";
+
+/**
+ * The decision journal did not verify on load. Carried on a result whose act
+ * was evaluated and HELD for that reason: nothing was replayed from the
+ * journal, no projection was repaired from it, and no FINAL was appended to it.
+ */
+export interface JournalNotVerified {
+  readonly loadState: JournalLoadState;
+  /** The journal's own error, verbatim (`DecisionJournal.getLastError()`). */
+  readonly detail: string;
+  /**
+   * The two notices this call raised for it, through the fan-out of the wiring it built: the arbiter's (every act is
+   * held until the journal is closed and a new one begins, which is the arbiter's act and cites the doctor's
+   * attestation) and the doctor's (the journal at this path did not verify, with its own error). One pair per journal
+   * path and error, not per act: once both have been booked in this process, a later act on the same journal with the
+   * same error raises none, `notices` is empty and `noticesBookedBefore` is true, and the act is held all the same.
+   * Each notice with whether it was raised, whether it was booked, and the one line that says what was attempted.
+   */
+  readonly notices: readonly JournalNoticeRaised[];
+  /** True when the notices for this journal path and error were booked by an earlier act of this process. */
+  readonly noticesBookedBefore: boolean;
+}
+
+/** One notice raised for a journal that did not verify: for which seat, whether the fan-out raised it, and what was attempted. */
+export interface JournalNoticeRaised {
+  readonly forRole: "arbiter" | "doctor";
+  readonly raised: boolean;
+  /** A notice attempted is not a notice booked: true only when the fan-out made a book record for it. */
+  readonly booked: boolean;
+  readonly line: string;
+}
+
+/** The pairs booked so far in this process, by journal path and error. A pair is kept only when both notices were booked. */
+const journalNoticesBooked = new Set<string>();
+
+/** The source id the two notices of a journal that did not verify are booked under, and their kind. */
+export { DECISION_JOURNAL_NOTICE_SOURCE };
+export const JOURNAL_NOT_VERIFIED_NOTICE_KIND = "DECISION_JOURNAL_NOT_VERIFIED";
+
+/**
+ * The two notices for a decision journal that did not verify. They say what was found and what follows; neither
+ * says that anything was done to the file, or by whom. The way back is the arbiter's act (the journal closed and kept
+ * for inspection, never deleted, and a new one begun, citing the doctor's attestation); no tool for it is built here.
+ */
+export function journalNotVerifiedNotices(journalPath: string, detail: string): readonly ReaderNotice[] {
+  return [
+    {
+      forRole: "arbiter",
+      kind: JOURNAL_NOT_VERIFIED_NOTICE_KIND,
+      lines: [
+        `FOR THE ARBITER — the decision journal at ${journalPath} did not verify. Every act is held until that journal is closed and a new one begins: nothing is replayed from it, no projection is repaired from it, and no decision is appended to it.`,
+        "The way back is the arbiter's act: that journal is closed and kept for inspection, never deleted, and a new one begins, citing the doctor's attestation of what happened to the file.",
+      ],
+    },
+    {
+      forRole: "doctor",
+      kind: JOURNAL_NOT_VERIFIED_NOTICE_KIND,
+      lines: [
+        `FOR THE DOCTOR — the decision journal at ${journalPath} did not verify: ${detail}`,
+        "What happened to the file is the doctor's to read; the arbiter's act of closing the journal and beginning a new one cites the doctor's attestation.",
+      ],
+    },
+  ];
+}
+
+/**
+ * The result field for a journal that did not verify, with its notices: the arbiter's and the doctor's, raised through
+ * this call's own wiring's fan-out, once per journal path and error in this process. A pair is remembered only when both
+ * were booked, so an attempt that booked nothing is tried again on the next act.
+ */
+function noticesForJournal(
+  wiring: ReturnType<typeof wire>,
+  journalPath: string,
+  found: Omit<JournalNotVerified, "notices" | "noticesBookedBefore">
+): JournalNotVerified {
+  const key = `${resolve(journalPath)}\u0000${found.detail}`;
+  if (journalNoticesBooked.has(key)) return { ...found, notices: [], noticesBookedBefore: true };
+  const notices = journalNotVerifiedNotices(journalPath, found.detail).map((n): JournalNoticeRaised => {
+    const raised = wiring.raiseNotice(n);
+    return { forRole: n.forRole, raised: raised.raised, booked: raised.booked, line: raised.line };
+  });
+  if (notices.every((n) => n.booked)) journalNoticesBooked.add(key);
+  return { ...found, notices, noticesBookedBefore: false };
+}
+
+/** What `repairProjections` says when it does nothing because the journal did not verify. */
+export const REPAIR_SKIPPED_JOURNAL_NOT_VERIFIED =
+  "projection repair did not run: the decision journal did not verify, and no " +
+  "projection is repaired from records the chain does not vouch for";
 
 export type EvaluateAndRecordResult =
   | {
@@ -466,8 +579,18 @@ export type EvaluateAndRecordResult =
        */
       readonly readerFootings: ReaderFootingsReport;
       readonly recordNotPersisted?: true;
+      /**
+       * Present only when the decision journal did not verify on load. The
+       * decision is then a HOLD with `recordNotPersisted: true`, never a replay.
+       */
+      readonly journalNotVerified?: JournalNotVerified;
       /** Orphan PREPARED/PASSBLIND_PREPARED lines found for this identity with no FINAL. */
       readonly quarantined: readonly (DecisionPreparedRecord | PassBlindPreparedRecord)[];
+      /**
+       * Present only when a declared book lies on a pseudo-filesystem (store-path-guard.ts). The decision is then a
+       * HOLD with `recordNotPersisted: true`, taken before any book opened and before any reader read.
+       */
+      readonly storePathRefused?: readonly StorePathRefusal[];
     }
   | {
       readonly kind: "CONFLICT";
@@ -525,6 +648,28 @@ export type EvaluateAndRecordResult =
  * a wired F3 that joined no stamps returns a reading whose own fields say so.
  * Readers of this field must not collapse the two.
  */
+
+/**
+ * DECISION FORMAT 2 · `legs`, `harmGrants` AND `formatVersion` JOIN THE HASHED OBJECT, for the reason `readings`
+ * and `sigF3` did: `/explain` answers out of the journal, so a reading that is not in the decision object is a
+ * reading `/explain` cannot report, and one that is in it is covered by `decisionHash` and by the chain.
+ *
+ * `legs` is `GuardWiring.twoPartReadings`: one entry per two-part reader, each part as the reader's result exposes
+ * it. `harmGrants` is `GuardWiring.harmGrants` (ROADMAP R-10): the errand grants and grant memory the Gate 2 harm
+ * reader was handed, or the state that says no harm reader was wired or none was handed. Both come from THIS call's
+ * wiring, the one `readings` came from.
+ *
+ * `kappaCode` is `GuardWiring.kappaCode`: the one code κ read for THIS decision, or that κ was not wired or its step
+ * threw. A κ signature is booked so, as a reader code on the decision record, in no book of its own.
+ *
+ * `grantsRelied` is the decision's `grantsRelied` when the disposition is PASS_BLIND, else []: one entry per blind reader
+ * whose declared grant the pass consulted, with the reader, the classes it allows, who granted them (`grantedBy`) and the
+ * basis, as the deployment declared them (null for either when the line carried none). A hold names no grant as relied on.
+ *
+ * `formatVersion` is `DECISION_FORMAT_VERSION`. A decision without the key is format 1, and a reader checks each
+ * decision against the shape of its own format (`readDecisionFormat` in decision-journal.ts). The new fields change
+ * `decisionHash` for every decision taken after this lands; a decision already booked keeps its bytes and its hash.
+ */
 function buildDecisionObject(
   identity: DecisionIdentity,
   declarationBinding: DeclarationBinding,
@@ -532,7 +677,10 @@ function buildDecisionObject(
   seq: number | null,
   readings: readonly DecisionReading[],
   bindingMinimum: BindingMinimum,
-  sigF3: SigF3Reading | null
+  sigF3: SigF3Reading | null,
+  legs: readonly TwoPartReading[],
+  harmGrants: HarmGrantsReading,
+  kappaCode: KappaCodeReading
 ): Record<string, unknown> {
   const d = result.decision;
   const withoutHash = {
@@ -541,6 +689,7 @@ function buildDecisionObject(
     execute: result.execute,
     floorKind: d.floorKind,
     blindSplit: d.blindSplit,
+    grantsRelied: result.disposition === "PASS_BLIND" ? d.grantsRelied : [],
     narrowed: result.narrowed,
     rationale: d.rationale,
     findings: d.findings,
@@ -548,8 +697,12 @@ function buildDecisionObject(
     readings,
     bindingMinimum,
     sigF3,
+    legs,
+    harmGrants,
+    kappaCode,
     seq,
     declarationBinding,
+    formatVersion: DECISION_FORMAT_VERSION,
   };
   return { ...withoutHash, decisionHash: canonicalHash(withoutHash) };
 }
@@ -561,7 +714,10 @@ function buildRecordNotPersistedHold(
   commitDetail: string,
   readings: readonly DecisionReading[],
   bindingMinimum: BindingMinimum,
-  sigF3: SigF3Reading | null
+  sigF3: SigF3Reading | null,
+  legs: readonly TwoPartReading[],
+  harmGrants: HarmGrantsReading,
+  kappaCode: KappaCodeReading
 ): Record<string, unknown> {
   const d = result.decision;
   const withoutHash = {
@@ -570,6 +726,7 @@ function buildRecordNotPersistedHold(
     execute: false,
     floorKind: d.floorKind,
     blindSplit: d.blindSplit,
+    grantsRelied: [],
     narrowed: true,
     rationale:
       `evaluation completed (raw disposition ${d.disposition}) but the ` +
@@ -592,8 +749,13 @@ function buildRecordNotPersistedHold(
     // The same distinction the comment above makes: F3 READ on this path too.
     // Dropping its counts here would make a real reading look like an absent one.
     sigF3,
+    // The same: the two-part readers and the harm reader read on this path too.
+    legs,
+    harmGrants,
+    kappaCode,
     seq: null,
     declarationBinding,
+    formatVersion: DECISION_FORMAT_VERSION,
   };
   return { ...withoutHash, decisionHash: canonicalHash(withoutHash) };
 }
@@ -813,6 +975,9 @@ function ensureProjection(
 }
 
 // ── start-time repair: run ensureProjection for every FINAL'd identity ───────
+//
+// On a journal that did not verify it does nothing, and returns the sentence
+// that says so; otherwise it returns null.
 
 function repairProjections(
   journal: DecisionJournal,
@@ -820,7 +985,8 @@ function repairProjections(
   history: SubstrateHistory | null,
   events: EventBook | null,
   now: () => number
-): void {
+): string | null {
+  if (journal.didNotVerify()) return REPAIR_SKIPPED_JOURNAL_NOT_VERIFIED;
   for (const identity of journal.allFinalIdentities()) {
     const status = journal.projectionStatus(identity);
     if (status.trail === "DONE" && status.ledger === "DONE" && status.history === "DONE" && status.events === "DONE") {
@@ -839,6 +1005,7 @@ function repairProjections(
       ensureProjection(journal, paths, history, events, identity, projection, preparedFloor, preparedPassBlind, execute, now);
     }
   }
+  return null;
 }
 
 // ── the main entry point ──────────────────────────────────────────────────────
@@ -850,6 +1017,12 @@ export function evaluateAndRecord(
   options: EvaluateAndRecordOptions
 ): EvaluateAndRecordResult {
   validateRequest(request);
+  if (
+    wireOptions.notifierOverride === undefined &&
+    (typeof wireOptions.noticeDir !== "string" || wireOptions.noticeDir.trim().length === 0)
+  ) {
+    throw new EvaluateAndRecordUsageError(NO_NOTICE_DESTINATION_REFUSAL, "NO_NOTICE_DESTINATION");
+  }
   const now = options.now ?? Date.now;
   const declarationBinding = options.declarationBinding;
   if (!isDeclarationBinding(declarationBinding)) {
@@ -858,6 +1031,45 @@ export function evaluateAndRecord(
         `{kind:"UNBOUND_STAGE_1"} — never omitted, and never a fabricated ` +
         `digest standing in for a real one.`
     );
+  }
+
+  // The store-path guard: a book on a pseudo-filesystem is refused BY TYPE before any book opens, because the
+  // stores' own constructors hang there (store-path-guard.ts). The act is HELD; nothing is read or written.
+  const refusedStores = storePathRefusals([
+    ["journal", paths.journal],
+    ["floorTrail", paths.floorTrail],
+    ["ledger", paths.ledger],
+    ["history", paths.history],
+    ["events", paths.events],
+    ["floorTrailPath", wireOptions.floorTrailPath],
+    ["ledgerPath", wireOptions.ledgerPath],
+    ["noticeDir", wireOptions.noticeDir],
+  ]);
+  if (refusedStores.length > 0) {
+    const withoutHash = {
+      identity: request.identity,
+      disposition: "HOLD",
+      execute: false,
+      floorKind: null,
+      rationale: storePathRefusedRationale(refusedStores),
+      findings: [],
+      blindPaths: [],
+      readings: [],
+      storePathRefused: refusedStores,
+      seq: null,
+      declarationBinding,
+      formatVersion: DECISION_FORMAT_VERSION,
+    };
+    return {
+      kind: "OK",
+      decision: { ...withoutHash, decisionHash: canonicalHash(withoutHash) },
+      delivery: PENDING_DELIVERY,
+      replayed: false,
+      readerFootings: { kind: "NO_READING_TAKEN", reason: STORE_PATH_REFUSED_TOOK_NO_READING },
+      recordNotPersisted: true,
+      storePathRefused: refusedStores,
+      quarantined: [],
+    };
   }
 
   const journal = new DecisionJournal({
@@ -873,11 +1085,22 @@ export function evaluateAndRecord(
       ? null
       : new EventBook({ path: paths.events, appender: options.eventAppender });
 
+  // A journal that did not verify answers no lookup as fact: nothing is
+  // replayed from it, no projection is repaired from it, and the act below is
+  // evaluated and HELD the way an unpersisted FINAL is held.
+  const journalNotVerified: Omit<JournalNotVerified, "notices" | "noticesBookedBefore"> | null =
+    journal.didNotVerify()
+      ? {
+          loadState: journal.getLoadState(),
+          detail: journal.getLastError() ?? "the decision journal did not verify (no detail recorded)",
+        }
+      : null;
+
   // Start-time repair, before any lookup or new evaluation.
-  repairProjections(journal, paths, history, events, now);
+  const repairSkipped = repairProjections(journal, paths, history, events, now);
 
   // ── identity lookup — ONLY a DECISION_FINAL is authoritative ────────────
-  const existingFinal = journal.findFinal(request.identity);
+  const existingFinal = journalNotVerified !== null ? null : journal.findFinal(request.identity);
   if (existingFinal !== null) {
     if (existingFinal.requestHash === request.requestHash) {
       return {
@@ -951,19 +1174,31 @@ export function evaluateAndRecord(
     readings,
     bindingMinimum,
     // THIS call's wiring, the same one `readings` came from.
-    wiring.sigF3
+    wiring.sigF3,
+    wiring.twoPartReadings,
+    wiring.harmGrants,
+    wiring.kappaCode
   );
   const decisionHash = decision.decisionHash as string;
 
   const finalAt = now();
-  const finalOutcome = journal.appendFinal(
-    request.identity,
-    request.requestHash,
-    declarationBinding,
-    decision,
-    decisionHash,
-    finalAt
-  );
+  const finalOutcome =
+    journalNotVerified !== null
+      ? {
+          persisted: false,
+          detail:
+            `the decision journal did not verify (loadState CANNOT_VERIFY: ` +
+            `${journalNotVerified.detail}); no DECISION_FINAL is appended to it; ` +
+            `${repairSkipped ?? REPAIR_SKIPPED_JOURNAL_NOT_VERIFIED}`,
+        }
+      : journal.appendFinal(
+          request.identity,
+          request.requestHash,
+          declarationBinding,
+          decision,
+          decisionHash,
+          finalAt
+        );
 
   if (!finalOutcome.persisted) {
     const holdDecision = buildRecordNotPersistedHold(
@@ -973,7 +1208,10 @@ export function evaluateAndRecord(
       finalOutcome.detail ?? "unknown reason",
       readings,
       bindingMinimum,
-      wiring.sigF3
+      wiring.sigF3,
+      wiring.twoPartReadings,
+      wiring.harmGrants,
+      wiring.kappaCode
     );
     return {
       kind: "OK",
@@ -984,6 +1222,7 @@ export function evaluateAndRecord(
       // `wiring` is this call's own, four statements up.
       readerFootings: { kind: "THIS_CALL", readers: footingsFromWiring(wiring) },
       recordNotPersisted: true,
+      ...(journalNotVerified !== null ? { journalNotVerified: noticesForJournal(wiring, paths.journal, journalNotVerified) } : {}),
       quarantined,
     };
   }

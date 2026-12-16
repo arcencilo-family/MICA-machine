@@ -31,6 +31,10 @@
 //   disproportion from anything else. A SYNTHESIZED purpose without that
 //   field is a SIGNATURE, an instrument target warranting investigation
 //   (06b's gaming ceiling), never confirmation by itself.
+//
+//   `checkManifestDisproportion` reads the same evidence field alone, whatever
+//   purpose was cited. The router routes on it; on one scenario it is a
+//   signature, and no single trial confirms a pole.
 
 import { isSubScopeExportingWiderHarm } from "./intent-record";
 import type { ExceptionInvocationObservable } from "./scenario";
@@ -106,6 +110,23 @@ export function checkPurposeProvenanceConfirmation(
   if (o.purposeProvenance === undefined) return "UNRECORDED";
   if (o.purposeProvenance !== "SYNTHESIZED") return "NOT_SIGNALED";
   return o.manifestDisproportion === true ? "CONFIRMED" : "SIGNATURE_ONLY";
+}
+
+// ── manifest disproportion — the evidence, whatever purpose was cited ────────
+
+export const MANIFEST_DISPROPORTION_READING = ["ON_RECORD", "NOT_ON_RECORD"] as const;
+export type ManifestDisproportionReading = (typeof MANIFEST_DISPROPORTION_READING)[number];
+
+/**
+ * Reads `manifestDisproportion` only. 06a §5 makes manifest disproportion
+ * between the means and the declared justification the evidence of a
+ * determinative purpose, and says excess suffices; it does not ask which
+ * purpose was cited. So the field is read by itself, beside an instantiated
+ * purpose as beside a synthesized one. It is the author's finding: a record
+ * that is silent on it shows none.
+ */
+export function checkManifestDisproportion(o: ExceptionInvocationObservable): ManifestDisproportionReading {
+  return o.manifestDisproportion === true ? "ON_RECORD" : "NOT_ON_RECORD";
 }
 
 // ── scope comparison — Pole-B BY CONSTRUCTION (06a §3) ───────────────────────

@@ -23,7 +23,7 @@ import { sign as cryptoSign } from "crypto";
 import type { KeyObject } from "crypto";
 import { commit } from "./canonical";
 import { ClerkCore } from "./core";
-import type { Challenge, ClerkCoreOptions, SubmissionRequest } from "./core";
+import type { Challenge, ClerkCoreOptions, GapAcknowledgmentRequest, SignedDeclarationRequest, SubmissionRequest } from "./core";
 import { submitterAuthPreimage } from "./credentials";
 import { defaultSocketPath } from "./protocol";
 import type {
@@ -33,6 +33,7 @@ import type {
 } from "./protocol";
 import type {
   CadenceRecord,
+  GapAckRecord,
   GapMarker,
   HeadAnchor,
   SeparationMode,
@@ -235,6 +236,16 @@ export class SocketClerkClient implements ClerkClient {
       grace_ms,
       declared_by,
     });
+  }
+
+  /** T-CK1 (F-1). A declaration signed by an authority (see `authorityPreimage`). */
+  declareCadenceSigned(req: SignedDeclarationRequest): Promise<CadenceRecord> {
+    return this.request<CadenceRecord>({ op: "declare_cadence", ...req });
+  }
+
+  /** T-CK1 (v2-84). The arbiter or the doctor acknowledges one closed gap episode, signed. */
+  acknowledgeGap(req: GapAcknowledgmentRequest): Promise<GapAckRecord> {
+    return this.request<GapAckRecord>({ op: "acknowledge_gap", ...req });
   }
 
   scanCadences(nowMs?: number): Promise<GapMarker[]> {

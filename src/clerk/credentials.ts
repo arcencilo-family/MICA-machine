@@ -228,3 +228,111 @@ export function submitterAuthPreimage(m: Omit<SubmitterAuthMaterial, "form">): s
   const material: SubmitterAuthMaterial = { form: SUBMITTER_AUTH_FORM, ...m };
   return canonicalise(material);
 }
+
+// ── T-CK1 · the authority roster and what an authority signs (F-1; board v2-80, v2-84) ─────────────────────────
+//
+// Two ops change what the gap reader measures: `declare_cadence` (the numbers) and `acknowledge_gap` (whether a gap
+// still holds). Before T-CK1 the first took no signature, so anyone reaching the socket — on the box, `mica`, the
+// observed system's own principal — could declare under any name (F-1). Now each is signed by an id on a roster OF ITS
+// OWN, never the submitter roster, and the roster's shape is fixed by the rulings:
+//
+//   declare_cadence   the arbiter only (the deployer's calibration act, v2-78 ruling (2); `arbiter` is the role, v2-80)
+//   acknowledge_gap   the arbiter or the doctor only (v2-84)
+//
+// A file that gives an op beyond that, names an op that does not exist, shares a key between two ids, or holds a key
+// that is also on the submitter roster (a key that may submit may neither declare nor acknowledge) is REFUSED at load:
+// no authority op can then be authenticated, and every one is refused and recorded. Refused is loud, not fail-open.
+
+export type AuthorityOp = "declare_cadence" | "acknowledge_gap";
+
+export const AUTHORITY_OPS_ALLOWED: Readonly<Record<AuthorityOp, readonly string[]>> = {
+  declare_cadence: ["arbiter"],
+  acknowledge_gap: ["arbiter", "doctor"],
+};
+
+export type AuthorityRosterConfig = Readonly<Record<string, { readonly key: string; readonly ops: readonly string[] }>>;
+
+export interface AuthorityEntry {
+  readonly id: string;
+  readonly key: KeyObject;
+  readonly fingerprint: string;
+  readonly ops: ReadonlySet<AuthorityOp>;
+}
+
+export interface LoadedAuthorityRoster {
+  readonly state: "ABSENT" | "CONFIGURED" | "REFUSED";
+  readonly entries: ReadonlyMap<string, AuthorityEntry>;
+  readonly source: string | null;
+  readonly problems: readonly string[];
+}
+
+const NO_AUTHORITY_ROSTER: LoadedAuthorityRoster = { state: "ABSENT", entries: new Map(), source: null, problems: [] };
+
+/**
+ * Loads the authority roster. `submitterFingerprints` are the submitter roster's key fingerprints: a key on both is
+ * refused. Any problem refuses the whole file; a partly usable authority roster is not loaded partly.
+ */
+export function loadAuthorityRoster(
+  config: string | AuthorityRosterConfig | null | undefined,
+  submitterFingerprints: ReadonlySet<string>
+): LoadedAuthorityRoster {
+  if (config === null || config === undefined) return NO_AUTHORITY_ROSTER;
+  const source = typeof config === "string" ? config : "inline";
+  const refused = (problem: string): LoadedAuthorityRoster => ({ state: "REFUSED", entries: new Map(), source, problems: [problem] });
+  let raw: unknown = config;
+  if (typeof config === "string") {
+    if (!existsSync(config)) return refused(`authority roster file ${config} does not exist`);
+    try {
+      raw = JSON.parse(readFileSync(config, "utf8"));
+    } catch {
+      return refused(`authority roster file ${config} is not valid JSON`);
+    }
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return refused("the authority roster is not an object of id → { key, ops }");
+  const entries = new Map<string, AuthorityEntry>();
+  const seen = new Map<string, string>();
+  for (const id of Object.keys(raw).sort()) {
+    const e = (raw as Record<string, unknown>)[id];
+    if (typeof e !== "object" || e === null || Array.isArray(e)) return refused(`entry \`${id}\` is not { key, ops }`);
+    const { key: b64, ops } = e as { key?: unknown; ops?: unknown };
+    if (typeof b64 !== "string" || b64.trim().length === 0) return refused(`entry \`${id}\` has no public key`);
+    if (!Array.isArray(ops) || ops.some((o) => typeof o !== "string")) return refused(`entry \`${id}\` has no list of ops`);
+    let key: KeyObject;
+    try {
+      key = publicKeyFromB64(b64.trim());
+    } catch {
+      return refused(`entry \`${id}\` has an unusable key`);
+    }
+    const given = new Set<AuthorityOp>();
+    for (const op of ops as string[]) {
+      if (!(op in AUTHORITY_OPS_ALLOWED)) return refused(`entry \`${id}\` names an op that does not exist: \`${op}\``);
+      const allowed = AUTHORITY_OPS_ALLOWED[op as AuthorityOp];
+      if (!allowed.includes(id)) return refused(`entry \`${id}\` is given \`${op}\`, which is given only to ${allowed.join(" or ")}`);
+      given.add(op as AuthorityOp);
+    }
+    const fingerprint = keyFingerprint(b64);
+    if (submitterFingerprints.has(fingerprint)) return refused(`entry \`${id}\`'s key ${fingerprint} is also on the submitter roster; a key that may submit may neither declare nor acknowledge`);
+    const other = seen.get(fingerprint);
+    if (other !== undefined) return refused(`entries \`${other}\` and \`${id}\` share key ${fingerprint}`);
+    seen.set(fingerprint, id);
+    entries.set(id, { id, key, fingerprint, ops: given });
+  }
+  return { state: "CONFIGURED", entries, source, problems: [] };
+}
+
+export const AUTHORITY_AUTH_FORM = "ILAS-CLERK-AUTHORITY-AUTH-1";
+
+/**
+ * What an authority signs: the clerk, a clerk-issued single-use nonce, its id, the op, and the op's fields (the
+ * numbers of a cadence, or the bounds of a gap episode), canonicalised. A signature over other fields than the ones
+ * sent does not verify.
+ */
+export function authorityPreimage(m: {
+  clerk_id: string;
+  nonce: string;
+  authority_id: string;
+  op: AuthorityOp;
+  fields: Readonly<Record<string, string | number>>;
+}): string {
+  return canonicalise({ form: AUTHORITY_AUTH_FORM, clerk_id: m.clerk_id, nonce: m.nonce, authority_id: m.authority_id, op: m.op, fields: m.fields });
+}

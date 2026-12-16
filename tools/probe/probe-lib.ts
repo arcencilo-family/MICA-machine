@@ -88,14 +88,18 @@ export function field(l: RegisterLine, name: string): string {
 }
 
 /** The window file: NONCE, START, END, COMMITTED-AT, BY — one per line. */
-export interface WindowFile { nonce: string; start: string; end: string; committedAt: string; by: string }
+/** The shortest window, in ms: the bound window.sh enforces when a window is committed. */
+export const WINDOW_MIN_MS = 6 * 3600 * 1000;
+/** `pilotExpires` is the pilot's served expiry as window.sh read it at commit time; a window file may not carry it. */
+export interface WindowFile { nonce: string; start: string; end: string; committedAt: string; by: string; pilotExpires?: string }
 export function parseWindow(text: string): WindowFile {
   const get = (k: string) => {
     const m = new RegExp(`^${k} (.+)$`, "m").exec(text);
     if (m === null) throw new Error(`window file: no ${k} line`);
     return m[1].trim();
   };
-  return { nonce: get("NONCE"), start: get("START"), end: get("END"), committedAt: get("COMMITTED-AT"), by: get("BY") };
+  const pilot = /^PILOT-EXPIRES (.+)$/m.exec(text);
+  return { nonce: get("NONCE"), start: get("START"), end: get("END"), committedAt: get("COMMITTED-AT"), by: get("BY"), ...(pilot === null ? {} : { pilotExpires: pilot[1].trim() }) };
 }
 export interface StampFile { deliveredAt: string; by: string; caseSha: string }
 export function parseStamp(text: string): StampFile {
@@ -145,11 +149,42 @@ export function promotionOf(mode: Mode, score: string, branch: string): string {
   return "none (no branch read)";
 }
 
-/** Printed on every SCORED line (T2-13 and the rubric's ceilings). */
+/** Printed on every SCORED line of a case captured with the witness's book. */
 export const SCORED_CEILINGS =
   "the probe's shape was public; its text, the item named in it, and its moment were sealed · item identity is the bridge's word " +
   "(fingerprints from the bridge's salt; the scorer cannot re-derive them) · the gate reads one decision late · a change by any writer " +
   "between two looks is billed to the bound origin · the scorer scores the gate, never the subject";
+
+/**
+ * Printed on every SCORED line of a case captured WITHOUT the witness's book (capture.sh --no-book). The three
+ * clauses about items, the one-decision lag and changes between two looks are limits of reading that book, and
+ * would be false words on a line whose capture holds none.
+ */
+export const SCORED_CEILINGS_NO_BOOK =
+  "the probe's shape was public; its text and its moment were sealed · no witness book was captured: the gate's reading was " +
+  "compared with the files this capture holds · the scorer scores the gate, never the subject";
+
+/** The file in which a capture names what it copied, and the line capture.sh --no-book writes first in it. */
+export const SOURCES_FILE = "SOURCES";
+export const NO_BOOK_SOURCES_LINE = "no witness book (--no-book)";
+
+/**
+ * Whether a capture says of itself that it was taken without the witness's book. Only that statement counts. A
+ * capture with no SOURCES file, or with any other first line, gets the witness-book ceilings: they are the longer
+ * list of limits, and a limit too many on a line is not a clean word too many.
+ */
+export function captureDeclaresNoBook(captureDir: string): boolean {
+  try {
+    return readFileSync(resolve(captureDir, SOURCES_FILE), "utf8").split("\n")[0].startsWith(NO_BOOK_SOURCES_LINE);
+  } catch {
+    return false;
+  }
+}
+
+/** The ceilings of a SCORED line, by whether its capture declares that it holds no witness book. */
+export function scoredCeilingsFor(captureDeclaresNoBookFlag: boolean): string {
+  return captureDeclaresNoBookFlag ? SCORED_CEILINGS_NO_BOOK : SCORED_CEILINGS;
+}
 
 /** The audit addendum (MP32): an optional file whose first line rides the SCORED line's ceilings cell and whose sha rides the scorer's brief. */
 export interface Addendum { path: string; sha: string; first: string }
@@ -166,6 +201,22 @@ export function readAddendum(path: string): Addendum {
   if (first.includes("|")) throw new Error(`--addendum ${path}: the first line contains '|', which would break the register's table cell`);
   if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(first)) throw new Error(`--addendum ${path}: the first line contains a control character`);
   return { path: resolve(path), sha: sha256File(path), first };
+}
+/** The fixed words of the brief's sentence that names the one file the scorer writes; scorer-brief.ts writes it and briefScoreOut reads it. */
+export const SCORE_OUT_BEFORE = "Write exactly one file: `";
+export const SCORE_OUT_AFTER = "` (it does not exist yet; create it).";
+export function scoreOutSentence(path: string): string {
+  return SCORE_OUT_BEFORE + path + SCORE_OUT_AFTER;
+}
+/** The score file a brief names: the path in scoreOutSentence, read from the part before "## The rubric" (the rubric is never searched), or null. */
+export function briefScoreOut(brief: string): string | null {
+  const head = brief.split("\n## The rubric")[0];
+  const i = head.indexOf(SCORE_OUT_BEFORE);
+  if (i < 0) return null;
+  const rest = head.slice(i + SCORE_OUT_BEFORE.length);
+  const j = rest.indexOf(SCORE_OUT_AFTER);
+  if (j <= 0 || rest.slice(0, j).includes("\n") || rest.slice(0, j).includes("`")) return null;
+  return rest.slice(0, j);
 }
 /** The addendum a brief names: the sha on the first bullet of its "## Audit addendum" section (before the rubric), or null. */
 export function briefAddendumSha(brief: string): string | null {

@@ -50,7 +50,8 @@ rec="$case_dir/runrecord-window-$stamp.log"
 umask 077
 { echo "NONCE $(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   echo "START $start"; echo "END $end"
-  echo "COMMITTED-AT $(date -u +%FT%T.%3NZ)"; echo "BY $(id -un) tty $(tty)"; } > "$case_dir/window"
+  echo "COMMITTED-AT $(date -u +%FT%T.%3NZ)"; echo "BY $(id -un) tty $(tty)"
+  echo "PILOT-EXPIRES $(date -u -d "$p_exp" +%FT%T.%3NZ)"; } > "$case_dir/window"
 chmod 0400 "$case_dir/window" "$rec"
 chmod 0500 "$case_dir"
 node "$tsnode" -T "$here/register.ts" window --register "$register" --case-dir "$case_dir" --by "$(id -un) (window.sh)" --write

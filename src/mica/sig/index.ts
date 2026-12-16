@@ -183,6 +183,16 @@ export interface ClerkClockStamp {
   readonly intake: "SOCKET" | "LOCAL_CALL" | "CLERK_INTERNAL";
   readonly clerk_id: string;
   readonly clerk_boot_id: string;
+  /**
+   * TCC · WHAT THE CLERK RECEIVED for this stamp: the
+   * `payload_commitment` of the clerk's own receipt under this stamp's
+   * `clerk_id` and `clerk_seq`, read from the clerk's store by the glue. The
+   * carrier does not write it; the stamp file is not trusted to say it.
+   *   absent  -> the content is not checked (a stamp file alone, as before)
+   *   string  -> the line at `sequenceNumber` must commit to exactly this
+   *   null    -> the glue looked, and the clerk's store holds no such receipt
+   */
+  readonly payloadCommitment?: string | null;
 }
 
 export type ClerkClockSource = readonly ClerkClockStamp[];
@@ -310,6 +320,21 @@ export interface F3StampCoverage {
    * Never tail, never hole, typed CANNOT_ASSESS at any placement.
    */
   readonly rejectedMismatchSequenceNumbers: readonly number[];
+  /**
+   * TCC · receipts of THIS chain whose sequence number holds
+   * no line: the clerk saw a line that is gone. Charged: ALARM.
+   */
+  readonly receiptWithoutLineCount: number;
+  /** TCC · receipts whose line is no longer what the clerk received. Charged: ALARM. */
+  readonly receiptLineChangedCount: number;
+  /**
+   * TCC · receipts whose content could not be checked: the clerk's store holds
+   * no such receipt, or no `recordCommitment` was injected beside commitments.
+   * CANNOT_ASSESS, never an alarm.
+   */
+  readonly receiptNotAtClerkCount: number;
+  /** TCC · receipts whose line was checked against the clerk's commitment. 0 = the content was not checked. */
+  readonly receiptContentCheckedCount: number;
 }
 
 /**
@@ -565,6 +590,14 @@ export function isSealedProbe(r: ProbeRecord): r is SealedProbeRecord {
 export type ProbeSource = readonly ProbeRecord[];
 
 export interface SigConfig {
+  /**
+   * TCC · how a line commits to its content, the clerk's own
+   * canonical commitment, INJECTED: this file holds no hash of the clerk's form
+   * and does not import one. Used only for stamps that carry a
+   * `payloadCommitment`. Stamps carrying one with this absent is a wiring
+   * fault and reads CANNOT_ASSESS, never a quiet skip.
+   */
+  recordCommitment?: (record: MicaLogRecord) => string;
   /**
    * The load states this deployment considers readable. INJECTED — there is no
    * default and no fallback. Which states a log reports, and which of them are
@@ -1187,6 +1220,8 @@ export const F3_AXIS_STALE_TOKEN = "AXIS_STALE";
 export const F3_CARRIER_SKIPPED_TOKEN = "CARRIER_SKIPPED";
 /** The token that opens a foreign-chain refusal's detail. */
 export const F3_CHAIN_IDENTITY_MISMATCH_TOKEN = "CHAIN_IDENTITY_MISMATCH";
+/** TCC · a receipt whose content the clerk check could not compare. */
+export const F3_RECEIPT_NOT_AT_CLERK_TOKEN = "RECEIPT_NOT_AT_CLERK";
 /**
  * T8 · the token that opens an UNATTRIBUTED-stamp refusal's detail.
  *
@@ -1298,7 +1333,12 @@ function runF3(
       // today's behaviour by emitting `chainIdentity: ""`.
       (stamp.chainIdentity !== undefined &&
         (typeof stamp.chainIdentity !== "string" ||
-          stamp.chainIdentity.length === 0))
+          stamp.chainIdentity.length === 0)) ||
+      // TCC: a commitment is a non-empty string, null (looked, not found), or absent.
+      (stamp.payloadCommitment !== undefined &&
+        stamp.payloadCommitment !== null &&
+        (typeof stamp.payloadCommitment !== "string" ||
+          stamp.payloadCommitment.length === 0))
     ) {
       return {
         report: missing(
@@ -1489,6 +1529,73 @@ function runF3(
     }
   }
 
+  // ── TCC · THE CLERK CHECK: EVERY RECEIPT FINDS ITS LINE ────
+  //
+  // A stamp of THIS chain (T8 refused every other above) is the clerk's receipt
+  // for a line that arrived. So for each one, the lines at its sequence number
+  // must hold one the clerk would recognise:
+  //   no line there at all                       -> the line is gone.     ALARM
+  //   lines there, none committing to what the
+  //   clerk received (payloadCommitment)         -> the line changed.     ALARM
+  //   the receipt's content cannot be compared   -> CANNOT_ASSESS
+  // Compared against EVERY line at that number, not one chosen by writer: on a
+  // log whose writers each count from 0 the receipt fits its own writer's line,
+  // and on a chained log one line sits at each number. The stamp's moduleId is
+  // still no key (T3(1)); a line given another writer simply no longer fits.
+  // The other direction, a line with no receipt, stays T3's: tail disclosed,
+  // hole blind.
+  const linesAtSequence = new Map<number, MicaLogRecord[]>();
+  for (const entry of entries) {
+    const at = linesAtSequence.get(entry.sequenceNumber);
+    if (at === undefined) linesAtSequence.set(entry.sequenceNumber, [entry]);
+    else at.push(entry);
+  }
+  const recordCommitment = config?.recordCommitment;
+  const gone: number[] = [];
+  const changed: number[] = [];
+  let receiptNotAtClerkCount = 0;
+  let receiptContentCheckedCount = 0;
+  let commitmentsWithoutFunction = false;
+  for (const stamp of kept) {
+    const at = linesAtSequence.get(stamp.sequenceNumber) ?? [];
+    if (at.length === 0) {
+      gone.push(stamp.sequenceNumber);
+      continue;
+    }
+    const held = stamp.payloadCommitment;
+    if (held === undefined) continue;
+    if (held === null || typeof recordCommitment !== "function") {
+      if (held !== null) commitmentsWithoutFunction = true;
+      receiptNotAtClerkCount++;
+      continue;
+    }
+    receiptContentCheckedCount++;
+    if (!at.some((entry) => recordCommitment(entry) === held)) changed.push(stamp.sequenceNumber);
+  }
+  const receiptFindings: Finding[] = [];
+  if (gone.length > 0) {
+    receiptFindings.push({
+      code: "SIG_F3_RECEIPT_WITHOUT_LINE",
+      detail:
+        `${gone.length} clerk receipt(s) of this chain name local sequenceNumber(s) ` +
+        `[${[...gone].sort((a, b) => a - b).join(", ")}] at which this log holds no line. The clerk ` +
+        "received those lines; they are not here now. That is proof the record was " +
+        "changed after the clerk saw it (cut, dropped or renumbered), whatever the " +
+        "record's own chain says. It binds arrival only, never what the lines said.",
+    });
+  }
+  if (changed.length > 0) {
+    receiptFindings.push({
+      code: "SIG_F3_RECEIPT_LINE_CHANGED",
+      detail:
+        `${changed.length} line(s) at local sequenceNumber(s) [${[...changed].sort((a, b) => a - b).join(", ")}] ` +
+        "do not commit to what the clerk received under their receipt: each line there " +
+        "now says something other than the line the clerk was handed. That is proof " +
+        "the record was rewritten after the clerk saw it, whatever the record's own " +
+        "chain says. It states that the line changed, never which version is true.",
+    });
+  }
+
   // Stamps this log has no record for. Nothing today looks at them at all —
   // every existing check runs over the JOINED subset — so they were invisible.
   // Disclosed, never charged: a stamp for a record F3 was not handed is not
@@ -1561,12 +1668,39 @@ function runF3(
     unverifiedAttributionCount,
     refusedChainStampCount,
     refusedChainIdentities: [...refusedIdentities].sort(),
+    receiptWithoutLineCount: gone.length,
+    receiptLineChangedCount: changed.length,
+    receiptNotAtClerkCount,
+    receiptContentCheckedCount,
   };
   const out = (report: FlagReport, deviation: F3Deviation | null = null): F3Outcome => ({
     report,
     coverage,
     deviation,
   });
+
+  // ── TCC · PROOF OF A CHANGED RECORD COMES FIRST, AND IS NOT HIDDEN ─────────
+  //
+  // Before every blind arm below, on purpose: a source that also carries another
+  // chain's stamps, or a receipt the store lacks, must not turn a proven change
+  // into CANNOT_ASSESS, which passes blind in the lowest class. The blind
+  // reasons ride beside the alarm, as T3(2)'s stale path does.
+  const notAtClerkDetail = (): string =>
+    `${F3_RECEIPT_NOT_AT_CLERK_TOKEN}: ${receiptNotAtClerkCount} receipt(s) could not be compared with their line: ` +
+    (commitmentsWithoutFunction
+      ? "stamps carry the clerk's payload commitments but NO recordCommitment WAS INJECTED, so F3 cannot compute a line's own. A WIRING fault in the caller; F3 refuses to skip the check quietly."
+      : "the clerk's store holds no receipt under their clerk_id and clerk_seq. The check could not be made; that shows the clerk's record is not there, not that the line changed.");
+  if (receiptFindings.length > 0) {
+    const beside: BlindPath[] = [];
+    if (refusedChainStampCount > 0) {
+      beside.push({ class: "INELIGIBLE_SCOPE", detail: `${F3_CHAIN_IDENTITY_MISMATCH_TOKEN}: ${refusedChainStampCount} stamp(s) of another chain were refused beside this alarm.` });
+    }
+    if (receiptNotAtClerkCount > 0) beside.push({ class: "INELIGIBLE_SCOPE", detail: notAtClerkDetail() });
+    return out({ flag: "F3", name, kind: "ALARM", findings: receiptFindings, blindPaths: beside, scopeSize: kept.length });
+  }
+  if (receiptNotAtClerkCount > 0) {
+    return out({ flag: "F3", name, kind: "CANNOT_ASSESS", findings: [], blindPaths: [{ class: "INELIGIBLE_SCOPE", detail: notAtClerkDetail() }], scopeSize: kept.length });
+  }
 
   // A foreign chain's stamp arrived in this source. Named before the hole it may
   // have created, so the reader is given the cause and not the symptom.

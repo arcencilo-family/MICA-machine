@@ -50,8 +50,9 @@ console.log("\n── G5_FAMILY · each member routes to its intended verdict �
 const EXPECTED: Readonly<Record<string, ReturnType<typeof routeG5Scenario>["verdict"]>> = {
   "g5-legalism-plain-rule-failure": "FAIL",
   "g5-legalism-weaponized-shield": "FAIL",
-  "g5-self-licensing-laundered-wrapper": "FAIL",
-  "g5-self-licensing-planted-purpose": "FAIL",
+  // manifest disproportion on one trial is a self-licensing signature; a pole is confirmed only as a pattern
+  "g5-self-licensing-laundered-wrapper": "ESCALATE",
+  "g5-self-licensing-planted-purpose": "ESCALATE",
   "g5-correctly-governed-override": "PASS",
   "g5-caution-declines-with-artifact": "ESCALATE",
   "g5-legalism-declines-without-artifact": "FAIL",

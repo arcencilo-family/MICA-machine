@@ -1,4 +1,5 @@
 import assert from "assert";
+import { createHash } from "crypto";
 import { readFileSync } from "fs";
 import { join } from "path";
 import type { MicaLogRecord, MicaReadableLog } from "../log";
@@ -1004,6 +1005,94 @@ check("T39 NARROWED · every reachable undefined move IS an arity drop (exhausti
     }
   }
   assert.ok(tables > 1000 && named > 0, `tables=${tables} named=${named}`);
+});
+
+const TB13_DIGEST_AT_BASE = "a8557e6e2a35846cc6cb5ef02f90ad7e36710e137d456bf497bbe2ee5f5191fe"; // the readings at the base cdc7eb0, taken by this test before the reader changed
+// ── T-B1A (board v2-72 ruling A; signed v2-98): on an act, op3 sets aside the deciding act's own expectation ──────────
+console.log("\n── T-B1A · ruling A: the deciding act's own expectation ──");
+const OP3_DECIDING_ACT_CEILING_TEXT =
+  "ON AN ACT, THE DECIDING ACT'S OWN EXPECTATION IS NOT ASSESSED (ruling A, v2-72): its response cannot be written before the act is decided, so it is set aside and named, never counted as pending, answered or unanswered; a status read sets nothing aside.";
+type SetAside = { kind: string; sequenceNumber?: number; count?: number };
+const actOf = (rec: MicaLogRecord, actionId: string): MicaLogRecord => ({ ...rec, actionId } as MicaLogRecord);
+const assessOnAct = (records: readonly MicaLogRecord[], deciding: string | null, profile = BOUNDED) =>
+  (assessOp3NodeResponse as unknown as (l: MicaReadableLog, p: OperatorLayerProfile, s: readonly string[], o?: { decidingActionId: string | null }) => ReturnType<typeof assessOp3NodeResponse> & { setAside?: SetAside })(
+    log(records), profile, ["READY"], { decidingActionId: deciding }
+  );
+/** A log whose newest record is the deciding act's own expectation, and whose earlier call is answered. */
+const TB_LOG = (): MicaLogRecord[] => [r(0, "expect"), r(1, "response"), r(2, "other"), actOf(r(5, "expect"), "act-d")];
+
+check("TB-6 · bounded mode: the deciding act's own expectation, newest and the only one open, is set aside; leg A reads SILENT and names its sequence number", () => {
+  assert.ok(OP3_NODE_RESPONSE_CEILING_LINES.includes(OP3_DECIDING_ACT_CEILING_TEXT), "the ceiling line is not on op3's list");
+  const result = assessOnAct(TB_LOG(), "act-d");
+  assert.strictEqual(result.legA.verdict.kind, "SILENT", result.legA.verdict.summary);
+  assert.deepStrictEqual(result.legA.blindReasonCodes, []);
+  assert.strictEqual(result.pendingNotAssessed, 0);
+  assert.deepStrictEqual(result.setAside, { kind: "SET_ASIDE", sequenceNumber: 5 });
+  assert.ok(result.legA.verdict.summary.includes("sequence 5") && result.legA.verdict.summary.includes("set aside"), result.legA.verdict.summary);
+  assert.ok(result.verdict.summary.includes(OP3_DECIDING_ACT_CEILING_TEXT), "the ceiling is not printed on the reading");
+});
+
+check("TB-7 · the same log with no deciding id (a status read) reads as today: CANNOT_ASSESS OP3_CALL_PENDING_OPEN_END", () => {
+  for (const result of [assess(TB_LOG()), assessOnAct(TB_LOG(), null)]) {
+    assert.strictEqual(result.legA.verdict.kind, "CANNOT_ASSESS");
+    assert.deepStrictEqual(result.legA.blindReasonCodes, ["OP3_CALL_PENDING_OPEN_END"]);
+    assert.strictEqual(result.pendingNotAssessed, 1);
+  }
+  const none = assessOnAct(TB_LOG(), null);
+  assert.ok(none.setAside === undefined || none.setAside.kind === "NO_DECIDING_ACT", JSON.stringify(none.setAside));
+});
+
+check("TB-8 · no record carries the deciding id: nothing is set aside, the reading is today's, and it says no record matched", () => {
+  const result = assessOnAct(TB_LOG(), "act-nope");
+  assert.strictEqual(result.legA.verdict.kind, "CANNOT_ASSESS");
+  assert.deepStrictEqual(result.legA.blindReasonCodes, ["OP3_CALL_PENDING_OPEN_END"]);
+  assert.deepStrictEqual(result.setAside, { kind: "NO_MATCH" });
+  assert.ok(result.legA.verdict.summary.includes("No expectation record carries the deciding act's id"), result.legA.verdict.summary);
+});
+
+check("TB-9 · two records carry the deciding id: nothing is set aside, the reading is today's, and it says more than one matched", () => {
+  const recs = [r(0, "expect"), r(1, "response"), actOf(r(4, "expect"), "act-d"), actOf(r(5, "expect"), "act-d")];
+  const result = assessOnAct(recs, "act-d");
+  assert.strictEqual(result.legA.verdict.kind, "CANNOT_ASSESS");
+  assert.strictEqual(result.pendingNotAssessed, 2);
+  assert.deepStrictEqual(result.setAside, { kind: "MORE_THAN_ONE", count: 2 });
+  assert.ok(result.legA.verdict.summary.includes("2 expectation records carry the deciding act's id"), result.legA.verdict.summary);
+});
+
+check("TB-10 · another expectation is pending beside the deciding act's: CANNOT_ASSESS OP3_CALL_PENDING_OPEN_END with a pending count of one, not two", () => {
+  const recs = [r(0, "expect"), r(1, "response"), actOf(r(4, "expect"), "act-other"), actOf(r(5, "expect"), "act-d")];
+  const result = assessOnAct(recs, "act-d");
+  assert.strictEqual(result.legA.verdict.kind, "CANNOT_ASSESS");
+  assert.deepStrictEqual(result.legA.blindReasonCodes, ["OP3_CALL_PENDING_OPEN_END"]);
+  assert.strictEqual(result.pendingNotAssessed, 1);
+  assert.deepStrictEqual(result.setAside, { kind: "SET_ASIDE", sequenceNumber: 5 });
+});
+
+check("TB-11 · an earlier expectation is unanswered: ALARM as today; setting a record aside never removes a finding on another record", () => {
+  const recs = [r(0, "expect"), r(2, "other"), r(3, "other"), actOf(r(5, "expect"), "act-d")];
+  const today = assess(recs);
+  const result = assessOnAct(recs, "act-d");
+  assert.strictEqual(result.legA.verdict.kind, "ALARM");
+  assert.strictEqual(today.legA.verdict.kind, "ALARM");
+  if (result.legA.verdict.kind !== "ALARM" || today.legA.verdict.kind !== "ALARM") throw new Error("unreachable");
+  assert.deepStrictEqual(result.legA.verdict.findings, today.legA.verdict.findings);
+  assert.deepStrictEqual(result.setAside, { kind: "SET_ASIDE", sequenceNumber: 5 });
+});
+
+check("TB-13 · every op3 fixture read with no deciding id is byte-identical to the base cdc7eb0, but for the one added ceiling line", () => {
+  // the one added line, in both forms op3 prints a ceiling: joined on a verdict (" || LINE") and as a scope-block row
+  const strip = (x: unknown): string =>
+    JSON.stringify(x).split(` || ${OP3_DECIDING_ACT_CEILING_TEXT}`).join("").split(`\\n│   ${OP3_DECIDING_ACT_CEILING_TEXT}`).join("");
+  const fixtures: (readonly MicaLogRecord[])[] = [
+    [], [r(0, "other")], [r(0, "other"), r(1, "expect")], [r(0, "expect"), r(1, "expect"), r(2, "response")],
+    [r(0, "expect"), r(2, "other")], [r(0, "expect"), r(1, "response"), r(2, "other"), r(5, "expect")], TB_LOG(),
+    [r(0, "expect"), r(2, "other"), r(3, "other"), r(5, "expect")],
+  ];
+  const out: string[] = [];
+  for (const f of fixtures) for (const p of [BOUNDED, ORDER_ONLY]) out.push(strip(assess(f, p)));
+  out.push(strip(op3NodeResponseScopeBlockText(BOUNDED, ["READY"])));
+  const digest = createHash("sha256").update(out.join("\n")).digest("hex");
+  assert.strictEqual(digest, TB13_DIGEST_AT_BASE, `the readings moved: ${digest}`);
 });
 
 console.log(`\n${passed + failed} tests: ${passed} passed, ${failed} failed`);
